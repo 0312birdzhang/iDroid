@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=iOS Panel
+Name[zh_CN]=iOS 面板
+Name[zh_TW]=iOS 面板
+Icon=/usr/share/icons/hicolor/128x128/apps/harbour-guest-panel.png
+Exec=/usr/bin/harbour-guest-panel --launch
+Terminal=false
+Categories=System;
+
+[X-Sailjail]
+Sandboxing=Disabled

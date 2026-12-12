@@ -1,0 +1,49 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<protocol name="idroid_panel">
+  <!-- Interface layouts from libhybris hybris/platforms/common/wayland-android.xml.
+       The panel uses the two requests available in version one. -->
+  <interface name="android_wlegl" version="1">
+    <request name="create_handle">
+      <arg name="id" type="new_id" interface="android_wlegl_handle"/>
+      <arg name="num_fds" type="int"/>
+      <arg name="ints" type="array"/>
+    </request>
+    <request name="create_buffer">
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="stride" type="int"/>
+      <arg name="format" type="int"/>
+      <arg name="usage" type="int"/>
+      <arg name="native_handle" type="object" interface="android_wlegl_handle"/>
+    </request>
+  </interface>
+  <interface name="android_wlegl_handle" version="1">
+    <request name="add_fd">
+      <arg name="fd" type="fd"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <!-- Interface layouts from wayland-protocols stable/viewporter/viewporter.xml. -->
+  <interface name="wp_viewporter" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="get_viewport">
+      <arg name="id" type="new_id" interface="wp_viewport"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="wp_viewport" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="set_source">
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+    <request name="set_destination">
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+  </interface>
+</protocol>

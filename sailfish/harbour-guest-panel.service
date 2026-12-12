@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=iOS Panel
+
+[Service]
+ExecStart=/usr/bin/harbour-guest-panel
+Environment=QT_QPA_PLATFORM=wayland
+KillMode=control-group
+TimeoutStopSec=5s

@@ -1,0 +1,53 @@
+# Sailfish iOS Panel
+
+Install the aarch64 RPM and open **iOS Panel** from the launcher. On a fresh installation, **Download and start** fetches the iPhone 14 iOS 27.2.1 IPSW from Apple. The download is about 11.4 GB and needs about 51 GB of available storage with the prepared system. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
+
+Use **Import IPSW** to select an existing restore file for the same version and model. The app reads the selected archive in place and needs about 39 GB of free space for preparation. Both paths verify the IPSW, prepare the system, and open the iOS panel. The first iOS boot can take several minutes while it initializes its apps.
+
+Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. New installations publish a prepared `system/` directory there. The launcher also recognizes the earlier `root/` and `ikernel` layout.
+
+On boot, the launcher installs the upstream `idroid-dns` daemon and runs `fwprep job` to register it. It handles IPv4 lookups from iOS apps through the host resolver. Existing prepared systems get the bridge on their next boot.
+
+The guest uses a virtual USB Ethernet interface over Sailfish's active network. The panel forwards battery readings from MCE and the Linux power supply, the active ringer profile from `profiled`, and available accelerometer, gyroscope, magnetometer, and orientation samples from QtSensors. It sets the guest time zone to the Sailfish time zone at boot.
+
+On devices with `droidcamsrc`, the panel exposes the available rear and front cameras through iDroid's camera provider. It starts the Sailfish camera when iOS opens a lens. The iOS capture graph uses nominal optical properties. Still captures use a frame from the preview stream.
+
+While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
+
+The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and Metal bundle from iDroid v0.6. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
+
+From the repository root, stage the verified release assets and build with the Sailfish SDK.
+
+```sh
+python3 sailfish/prepare-gpu.py
+sh sailfish/build-ikernel.sh
+sh sailfish/build-fwprep.sh
+python3 scripts/build-location.py
+mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build
+```
+
+The scripts use CMake, Go, `aarch64-linux-gnu-gcc`, and `aarch64-linux-gnu-g++`. The GNSS provider can be built with the iOS SDK or with `clang` and `ld64.lld` on Linux. Keep `build/sailfish-gpu/`, `build/sailfish-kernel/ikernel`, and `build/guest-location/idroid-gps.dylib` when staging the SDK build. The launcher starts the GPU host before `launchd` and falls back to CPU rendering if GPU initialization fails. On compatible Wayland compositors it displays the GPU host's Android buffers in an input-transparent subsurface. Touch, display power state and fallback RGBA frames use the existing panel connection.
+
+For the mainline variant, use WSL `Ubuntu-22.04` (Ubuntu 22.04.3 LTS).
+Prepare the patched upstream `idroid` branches with `scripts/gpu-sources.sh`.
+Place `libvulkan1_1.4.304.0-1_arm64.deb` and
+`mesa-vulkan-drivers_25.2.8-0ubuntu0.24.04.5_arm64.deb` in
+`build/mainline-gpu/packages/`; these are private runtime inputs, including
+their packaged copyright notices. The preparation script checks their pinned
+SHA-256 values before extracting either package. It does not install them into
+WSL or Sailfish. With Rust nightly `2026-11-03` and the arm64 GNU target installed:
+
+```sh
+python3 sailfish/prepare-native-vulkan.py
+bash sailfish/build-native-gpu.sh
+mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build -- --with mainline
+```
+
+Include `build/mainline-gpu/dma/` in the SDK staging tree alongside the
+standard build inputs above. `CARGO_TARGET_DIR` can point to an existing Linux
+build cache. The Vulkan package versions describe the bundled runtime; the
+build distribution remains Ubuntu 22.04.
+
+For comparisons, `harbour-guest-panel --renderer gpu-copy` keeps GPU rendering and uses the RGBA connection. `--renderer cpu` uses CPU rendering. Run one panel per prepared system. Set `IDROID_DISPLAY_STATS=1` to log the rate and P95 interval of the frames drawn over the copied path or acknowledged by a Wayland frame callback.
+
+`setup.log` is written next to the IPSW. The GPU and guest logs are `~/.cache/harbour-guest-panel/gpu-host.log` and `~/.cache/harbour-guest-panel/ikernel.log`. The panel logs to the user service journal.

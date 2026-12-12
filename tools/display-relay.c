@@ -8,6 +8,9 @@
 //
 // (the app's package carries it as lib/arm64-v8a/libidroidrelay.so, a file any user may run).
 // It connects to the app's socket and ends when either side does.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE  // POLLRDHUP on glibc.
+#endif
 #include <errno.h>
 #include <poll.h>
 #include <stddef.h>
@@ -91,8 +94,12 @@ int main(int argc, char** argv) {
   int host = atoi(argv[1]);
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
-  const size_t n = strlen(IDROID_DISPLAY_LINK_NAME);
-  memcpy(sa.sun_path + 1, IDROID_DISPLAY_LINK_NAME, n);
+  const char* custom_name = getenv("IDROID_DISPLAY_SOCKET");
+  const int dedicated = custom_name && *custom_name;
+  const char* name = dedicated ? custom_name : IDROID_DISPLAY_LINK_NAME;
+  const size_t n = strlen(name);
+  if (n >= sizeof sa.sun_path) return 2;
+  memcpy(sa.sun_path + 1, name, n);
   const socklen_t length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
   for (;;) {  // until the app is there, for as long as the host is
     int app = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -116,6 +123,8 @@ int main(int argc, char** argv) {
     }
     const int why = errno;
     close(app);
+    // A dedicated receiver is already listening when the host starts.
+    if (dedicated) return 4;
     struct pollfd p = {host, 0, 0};
     if (poll(&p, 1, 500) > 0 && p.revents & (POLLHUP | POLLERR)) return 0;
     if (why != ECONNREFUSED && why != ENOENT && why != EAGAIN) {

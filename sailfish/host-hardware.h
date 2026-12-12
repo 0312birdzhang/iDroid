@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <QAccelerometer>
+#include <QByteArray>
+#include <QGyroscope>
+#include <QLocalSocket>
+#include <QMagnetometer>
+#include <QObject>
+#include <QOrientationSensor>
+#include <QTimer>
+
+#include <array>
+
+class HostHardware : public QObject {
+    Q_OBJECT
+
+public:
+    explicit HostHardware(QObject* parent = nullptr);
+    void start(const QString& socketPath);
+    void stop();
+    void setSensorInterval(quint32 sensor, quint32 microseconds);
+    void stopSensors();
+    void sendRinger();
+
+signals:
+    void sensorSample(quint32 sensor, float x, float y, float z);
+    void ringerChanged(bool ringing);
+
+private slots:
+    void setBatteryLevel(int percent);
+    void setBatteryState(const QString& state);
+    void setChargerState(const QString& state);
+    void refreshProfile();
+
+private:
+    void refreshBattery();
+    void sendBattery();
+    void connectBattery();
+
+    QString batteryPath;
+    QString powerSupply;
+    QString batteryState;
+    QString chargerState;
+    int batteryLevel = -1;
+    QByteArray batteryReport;
+    QLocalSocket batterySocket;
+    QTimer batteryPoll;
+    QTimer batteryRetry;
+    int ringer = -1;
+    quint64 profileRequest = 0;
+    QAccelerometer accelerometer;
+    QGyroscope gyroscope;
+    QMagnetometer magnetometer;
+    QOrientationSensor orientation;
+    std::array<quint32, 6> periods{};
+};

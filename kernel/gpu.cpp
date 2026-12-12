@@ -20,6 +20,7 @@
 #include <new>
 
 #include "gpu_link.h"
+#include "gpu_fds.h"
 #include "iosurface.h"
 #include "log.h"
 #include "shm.h"
@@ -56,6 +57,8 @@ constexpr uint32_t kRgfxClient = 0x52474658;  // 'RGFX'
 constexpr uint32_t kRgfxSelectorMap = 1;
 constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
+// RgfxUserClientABI.hpp. PoolTake passes a dedicated DMA-BUF piece by SCM_RIGHTS.
+constexpr uint32_t kPoolTake = 16, kPoolGive = 17;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelWaitCompletions = 0x107;
 constexpr uint32_t kRgfxSelSurfaceBlock = 0x109;
@@ -206,6 +209,14 @@ int g_region_fd = -1;
 std::vector<int> g_idle, g_busy;  // its connections
 uint32_t g_generation = 0;        // bumped at the client's end: a connection of before is stale
 std::map<uint64_t, uint64_t> g_blocks;  // region offset -> bytes, mapped in the window
+struct PoolMapping { uint64_t address, length; };
+std::map<uint64_t, PoolMapping> g_pool;
+
+void release_pool() {
+  for (const auto& item : g_pool) vm::release(item.second.address, item.second.length);
+  g_pool.clear();
+}
+
 int g_opens = 0;  // the 'RGFX' connections this process holds
 
 int dial() {
@@ -257,9 +268,8 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
   do n = recvmsg(fd, &reply, MSG_CMSG_CLOEXEC);
   while (n < 0 && errno == EINTR);
   int got = -1;
-  for (cmsghdr* cm = CMSG_FIRSTHDR(&reply); cm; cm = CMSG_NXTHDR(&reply, cm))
-    if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) memcpy(&got, CMSG_DATA(cm), sizeof got);
-  bool ok = n >= static_cast<ssize_t>(sizeof rp) && (reply.msg_flags & MSG_TRUNC) == 0;
+  const bool descriptors_ok = n >= 0 && gpulink::reply_fd(reply, got);
+  bool ok = n >= static_cast<ssize_t>(sizeof rp) && descriptors_ok;
   if (ok) {
     memcpy(&rp, recv_buf, sizeof rp);
     ok = sizeof rp + rp.struct_out_size == static_cast<size_t>(n) && rp.scalars_out <= gpulink::kScalars;
@@ -416,7 +426,56 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
   rq.struct_out_max = struct_out_max;
   for (size_t i = 0; i < in.size(); ++i) rq.in[i] = in[i];
   gpulink::Reply rp{};
-  const bool answered = exchange(fd, rq, struct_in.data(), rp, struct_out);
+  if (op == gpulink::kMethod && selector == kPoolGive) {
+    bool found = false;
+    {
+      std::lock_guard<std::mutex> hold(g_lock);
+      if (generation == g_generation && in.size() == 1 && out.empty()) {
+        auto it = g_pool.find(in[0]);
+        if (it != g_pool.end()) {
+          vm::release(it->second.address, it->second.length);
+          g_pool.erase(it);
+          found = true;
+        }
+      }
+    }
+    if (!found) {
+      give_connection(fd, generation, true);
+      return kIOReturnBadArgument;
+    }
+  }
+  const bool take = op == gpulink::kMethod && selector == kPoolTake;
+  int piece = -1;
+  const bool answered = exchange(fd, rq, struct_in.data(), rp, struct_out, take ? &piece : nullptr);
+  if (take && answered && !rp.result) {
+    uint64_t address = 0;
+    {
+      std::lock_guard<std::mutex> hold(g_lock);
+      if (generation == g_generation && piece >= 0 && out.size() >= 3 && in.size() == 1 &&
+          rp.out[2] >= in[0] && rp.out[2] && rp.out[2] <= (1ull << 32) &&
+          !(rp.out[2] % 65536) && !g_pool.count(rp.out[1])) {
+        address = vm::allocate(rp.out[2]);
+        if (address && mmap(reinterpret_cast<void*>(address), rp.out[2], PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_FIXED, piece, rp.map_offset) == MAP_FAILED) {
+          vm::release(address, rp.out[2]);
+          address = 0;
+        }
+        if (address) g_pool[rp.out[1]] = {address, rp.out[2]};
+      }
+    }
+    if (!address) {
+      if (piece >= 0) ::close(piece);
+      rq.selector = kPoolGive;
+      rq.in[0] = rp.out[1];
+      rq.scalars_in = 1;
+      rq.scalars_out = rq.struct_in_size = 0;
+      const bool returned = exchange(fd, rq, nullptr, rp, struct_out);
+      give_connection(fd, generation, returned);
+      return kIOReturnNoMemory;
+    }
+    rp.out[0] = address;
+  }
+  if (piece >= 0) ::close(piece);
   give_connection(fd, generation, answered);
   if (!answered) {
     // The client ended under the call (its close here, or the host's end).
@@ -534,6 +593,7 @@ void close(uint32_t type) {
   if (!g_host.empty()) {
     // The process's connections share its one client at the host, which the last ends.
     if (g_opens > 0) return;
+    release_pool();
     end_client();
     if (g_window) vm::release(g_window, g_record.region_size);
     g_window = 0;
@@ -550,6 +610,7 @@ void close(uint32_t type) {
 void reset() {
   std::lock_guard<std::mutex> hold(g_lock);
   g_opens = 0;
+  g_pool.clear();
   g_window = 0;  // vm::reset dropped it
   if (!g_host.empty()) {
     end_client();
@@ -575,6 +636,7 @@ void reset_after_fork() {
     g_region_fd = -1;
     g_client = g_key = 0;
     g_blocks.clear();
+    release_pool();
   }
   if (g_window) vm::release(g_window, g_record.region_size);
   g_window = 0;

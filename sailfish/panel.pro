@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+QT += dbus gui gui-private network positioning qml quick sensors
+CONFIG += c++11 link_pkgconfig
+PKGCONFIG += wayland-client gstreamer-app-1.0 gstreamer-video-1.0
+QMAKE_LFLAGS_RELEASE += -pie -s
+TARGET = harbour-guest-panel
+SOURCES = main.cpp direct-display.cpp firmware-setup.cpp host-hardware.cpp camera-link.cpp location-link.cpp panel-wayland-client.c
+HEADERS = direct-display.h firmware-setup.h host-hardware.h camera-link.h location-link.h panel-wayland-client.h
+RESOURCES = setup.qrc
+
+target.path = /usr/bin
+launcher.files = harbour-guest-panel.desktop
+launcher.path = /usr/share/applications
+icon.files = harbour-guest-panel.png
+icon.path = /usr/share/icons/hicolor/128x128/apps
+service.files = harbour-guest-panel.service
+service.path = /usr/lib/systemd/user
+INSTALLS += target launcher icon service

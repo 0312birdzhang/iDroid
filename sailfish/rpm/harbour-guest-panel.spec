@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+Name:       harbour-guest-panel
+Version:    0.6.0
+Release:    1
+Summary:    Sailfish OS window for the iDroid panel protocol
+License:    GPLv3+
+URL:        https://idroid.run/
+Source0:    %{name}-%{version}.tar.bz2
+BuildRequires: pkgconfig(Qt5Gui)
+BuildRequires: pkgconfig(Qt5DBus)
+BuildRequires: pkgconfig(Qt5Network)
+BuildRequires: pkgconfig(Qt5Positioning)
+BuildRequires: pkgconfig(Qt5Qml)
+BuildRequires: pkgconfig(Qt5Quick)
+BuildRequires: pkgconfig(Qt5Sensors)
+BuildRequires: pkgconfig(gstreamer-app-1.0)
+BuildRequires: pkgconfig(gstreamer-video-1.0)
+BuildRequires: pkgconfig(wayland-client)
+BuildRequires: pkgconfig(wayland-scanner)
+BuildRequires: qt5-qmake
+Requires:   systemd
+Requires:   sailfishsilica-qt5
+Requires:   qml(Nemo.KeepAlive)
+Requires:   qml(Sailfish.Pickers)
+Requires:   qt5-plugin-position-geoclue
+Requires:   ca-certificates
+ExclusiveArch: aarch64
+
+%global gpu_dir %{_prefix}/libexec/droid-hybris/system/bin/%{name}
+%global native_dir %{_libexecdir}/%{name}/native-gpu
+%global __requires_exclude_from ^(%{gpu_dir}|%{native_dir})/.*
+%global __provides_exclude_from ^(%{gpu_dir}|%{native_dir})/.*
+
+%description
+Download and prepare iOS firmware and display and control it with iDroid.
+
+%prep
+%setup -q
+
+%build
+wayland-scanner client-header sailfish/panel-wayland.xml sailfish/panel-wayland-client.h
+wayland-scanner private-code sailfish/panel-wayland.xml sailfish/panel-wayland-client.c
+%{__cc} %{optflags} -std=gnu11 -fPIE -pie -Wl,-s -o display-relay tools/display-relay.c
+# Keep the Android shim free of glibc dependencies and symbol versions.
+%{__cc} -std=gnu11 -O2 -fPIC -ffreestanding -fno-stack-protector -fvisibility=hidden \
+    -nostdlib -shared -Wl,-soname,libidroid_refresh.so,-z,now,-s \
+    -o libidroid_refresh.so sailfish/android-refresh.c
+%qmake5 sailfish/panel.pro
+%make_build
+
+%install
+%qmake5_install
+install -D -m755 display-relay %{buildroot}%{_libexecdir}/%{name}/display-relay
+install -D -m755 build/sailfish-gpu/fwprep %{buildroot}%{_libexecdir}/%{name}/fwprep
+install -D -m755 build/sailfish-kernel/ikernel %{buildroot}%{_libexecdir}/%{name}/ikernel
+install -D -m644 build/sailfish-gpu/idroid-dns %{buildroot}%{_datadir}/%{name}/guest/idroid-dns
+install -D -m644 build/sailfish-gpu/ISP.mediacapture %{buildroot}%{_datadir}/%{name}/guest/ISP.mediacapture
+install -D -m644 build/guest-location/idroid-gps.dylib %{buildroot}%{_datadir}/%{name}/guest/idroid-gps.dylib
+chmod 644 %{buildroot}%{_datadir}/applications/%{name}.desktop \
+    %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/%{name}.png \
+    %{buildroot}%{_prefix}/lib/systemd/user/%{name}.service
+gpu=%{buildroot}%{gpu_dir}
+bundle=reims-graphics.bundle
+# Keep the APK's Android ELF relocation metadata. The SDK strip pass skips
+# non-executable staging files. Set the installed executable modes below.
+install -D -m644 build/sailfish-gpu/libgpuhost.so "$gpu/libgpuhost.so"
+install -D -m644 libidroid_refresh.so "$gpu/libidroid_refresh.so"
+install -D -m644 build/sailfish-gpu/libreims_vgpu_compile.so "$gpu/libreims_vgpu_compile.so"
+install -D -m644 build/sailfish-gpu/libreims_vgpu.so "$gpu/libreims_vgpu.so"
+for file in reims-graphics Info.plist wire-version-3 _CodeSignature/CodeResources; do
+    install -D -m644 "build/sailfish-gpu/$bundle/$file" "$gpu/$bundle/$file"
+done
+install -d %{buildroot}%{_datadir}/licenses/%{name}-gpu
+install -m644 build/sailfish-gpu/licenses/*.txt %{buildroot}%{_datadir}/licenses/%{name}-gpu/
+install -d %{buildroot}%{_datadir}/licenses/%{name}-fwprep
+install -m644 build/sailfish-gpu/fwprep-licenses/*.txt %{buildroot}%{_datadir}/licenses/%{name}-fwprep/
+
+%if 0%{?_with_mainline:1}
+native=%{buildroot}%{native_dir}
+install -d "$native"
+cd build/mainline-gpu/dma
+install -m755 gpu-host reims-vgpu-compile "$native/"
+install -m644 libreims_vgpu.so libvulkan.so.1 libvulkan_freedreno.so "$native/"
+install -m644 *.txt %{buildroot}%{_datadir}/licenses/%{name}-gpu/
+cd ../../..
+install -m644 sailfish/freedreno_icd.json "$native/"
+%endif
+
+%files
+%if 0%{?_with_mainline:1}
+%{native_dir}
+%endif
+%license LICENSE
+%license %{_datadir}/licenses/%{name}-gpu
+%license %{_datadir}/licenses/%{name}-fwprep
+%{_bindir}/%{name}
+%{_datadir}/applications/%{name}.desktop
+%{_datadir}/icons/hicolor/128x128/apps/%{name}.png
+%{_prefix}/lib/systemd/user/%{name}.service
+%{_libexecdir}/%{name}/display-relay
+%{_libexecdir}/%{name}/fwprep
+%{_libexecdir}/%{name}/ikernel
+%{_datadir}/%{name}
+%dir %{gpu_dir}
+%attr(0755,root,root) %{gpu_dir}/libgpuhost.so
+%attr(0755,root,root) %{gpu_dir}/libreims_vgpu_compile.so
+%{gpu_dir}/libreims_vgpu.so
+%{gpu_dir}/libidroid_refresh.so
+%{gpu_dir}/reims-graphics.bundle
+
+%changelog
+* Sat Dec 12 2026 iOS Panel - 0.6.0-1
+- Merge upstream iDroid v0.6 (bb5e85d), including its network and kernel fixes.
+- Update the official guest bundle and Android GPU assets to v0.6.
+- Rebuild native Vulkan with the v0.6 GPU patch series and Sailfish Shared pool support.
+- Preserve Sailfish location, camera, hardware integration and CPU compositor mode.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-10
+- Validate GPU reply descriptors and close all descriptors on truncated replies.
+- Document and verify the private native Vulkan build inputs.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-9
+- Enable native application Metal rendering with CPU system compositing.
+- Share addressed Shared buffers through dedicated DMA-BUF pool allocations.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-7
+- Rebase the Linux kernel and firmware preparation tool on upstream iDroid 40abc64.
+- Keep the v0.5 graphics runtime and Sailfish direct display protocol.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-6
+- Fix Apple Maps connections with Darwin socket, kqueue, and Ethernet route support.
+- Adapt the network fixes from iDroid PRs #455, #456, and #458 by ash-iir.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-5
+- Forward Sailfish satellite positioning to Core Location in iOS.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-4
+- Connect the upstream iOS camera provider to Sailfish droidcamsrc.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-3
+- Forward the Sailfish battery, motion sensors, ringer profile, and time zone.
+- Present the host network as a USB Ethernet interface inside iOS.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-2
+- Install the upstream DNS bridge and register it with launchd before boot.
+
+* Sat Dec 12 2026 iOS Panel - 0.5.0-1
+- Update the Linux arm64 ikernel, fwprep, and GPU runtime to iDroid v0.5 (45d4d35).
+- Preserve Android ELF relocation metadata in the packaged GPU runtime.
+
+* Fri Dec 11 2026 iOS Panel - 0.4.1-2
+- Show the Silica setup page in a QQuickView and report host requirements before setup.
+
+* Fri Dec 11 2026 iOS Panel - 0.4.1-1
+- Keep the display on during downloads and import a local IPSW from the setup page.
+- Build ikernel for Linux arm64 from the merged upstream sources.
+
+* Fri Dec 11 2026 iOS Panel - 0.4.0-1
+- Download, verify and prepare iOS from the desktop launcher with pause and resume.
+
+* Fri Dec 11 2026 iOS Panel - 0.3.0-2
+- Support offscreen Android Vulkan refresh queries and detect display initialization failure.
+
+* Fri Dec 11 2026 iOS Panel - 0.3.0-1
+- Present GPU buffers through Wayland on compatible devices, with panel link fallback.
+
+* Fri Dec 11 2026 iOS Panel - 0.2.0-2
+- Use the droid-hybris executable path for Android library resolution.
+
+* Fri Dec 11 2026 iOS Panel - 0.2.0-1
+- Start the Vulkan renderer with the phone's driver and retain the panel link.
+
+* Fri Dec 11 2026 iOS Panel - 0.1.0-1
+- Add a Sailfish launcher, CPU display and touch forwarding.

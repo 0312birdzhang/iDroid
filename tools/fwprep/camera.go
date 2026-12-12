@@ -67,10 +67,10 @@ func cameraCmd(args []string) error {
 	if err = os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return err
 	}
-	if err = writeCameraFile(target, module); err != nil {
+	if err = writeFileIfChanged(target, module); err != nil {
 		return err
 	}
-	if err = writeCameraFile(path, profile); err != nil {
+	if err = writeFileIfChanged(path, profile); err != nil {
 		return err
 	}
 	if err = defaultCameraEncoding(root); err != nil {
@@ -166,7 +166,7 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 	return plist.Marshal(profile, plist.BinaryFormat)
 }
 
-func writeCameraFile(path string, data []byte) error {
+func writeFileIfChanged(path string, data []byte) error {
 	old, err := os.ReadFile(path)
 	if err == nil && bytes.Equal(old, data) {
 		return nil
@@ -243,7 +243,7 @@ func publishCameraServices(path string) error {
 			}
 		}
 		platform.set("children", services)
-		return writeCameraFile(path, serializeRegistry(tree))
+		return writeFileIfChanged(path, serializeRegistry(tree))
 	}
 	return fmt.Errorf("camera registry has no AppleARMPE")
 }

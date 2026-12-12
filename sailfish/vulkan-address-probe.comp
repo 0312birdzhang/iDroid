@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint values[]; };
+layout(set = 0, binding = 0, std430) readonly buffer Addresses {
+    Words source;
+    Words result;
+} addresses;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    addresses.result.values[i] = addresses.source.values[i] * 1664525u + 1013904223u;
+}

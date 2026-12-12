@@ -81,13 +81,9 @@ func install(args []string) error {
 	if !ok {
 		return fmt.Errorf("no firmware known for %s", *device)
 	}
-	img := func(name string) string { return filepath.Join(*firmware, name) }
-	open := func(name string) (*image, error) { return openImage(img(name)) }
+	var source *os.File
 	if *local {
-		if err := os.MkdirAll(*firmware, 0700); err != nil {
-			return err
-		}
-		source := os.Stdin
+		source = os.Stdin
 		if *socket != "" {
 			var err error
 			source, err = receiveFirmwareFD(*socket)
@@ -95,6 +91,17 @@ func install(args []string) error {
 				return err
 			}
 			defer source.Close()
+		}
+	}
+	return installFirmware(fw, *firmware, *root, *ikernel, source, *keep)
+}
+
+func installFirmware(fw firmwareSet, firmware, root, ikernel string, source *os.File, keep bool) error {
+	img := func(name string) string { return filepath.Join(firmware, name) }
+	open := func(name string) (*image, error) { return openImage(img(name)) }
+	if source != nil {
+		if err := os.MkdirAll(firmware, 0700); err != nil {
+			return err
 		}
 		archive, err := openLocalIPSW(source, fw)
 		if err != nil {
@@ -117,7 +124,7 @@ func install(args []string) error {
 			return openImageSource(img(name), r, size)
 		}
 	}
-	if err := os.RemoveAll(*root); err != nil {
+	if err := os.RemoveAll(root); err != nil {
 		return err
 	}
 
@@ -128,7 +135,7 @@ func install(args []string) error {
 		return err
 	}
 	// The volume's root has a .file (a placeholder of the APFS driver's) no root has.
-	err = extract(im, "", *root, func(rel string) bool { return rel == ".file" }, progressBytes)
+	err = extract(im, "", root, func(rel string) bool { return rel == ".file" }, progressBytes)
 	im.Close()
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
@@ -136,21 +143,21 @@ func install(args []string) error {
 
 	// The OS cryptex, where the System volume's System/Cryptexes/OS points, and the shared
 	// cache in it; without one the cache is on the System volume.
-	cacheDir := filepath.Join(*root, "System/Library/Caches/com.apple.dyld")
+	cacheDir := filepath.Join(root, "System/Library/Caches/com.apple.dyld")
 	if fw.cryptexImage != "" {
 		step("cryptex")
 		im, err = open(fw.cryptexImage)
 		if err != nil {
 			return err
 		}
-		if *device == macDevice {
-			cryptexRoot := filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/OS")
+		if fw == firmwares[macDevice] {
+			cryptexRoot := filepath.Join(root, "System/Volumes/Preboot/Cryptexes/OS")
 			err = extract(im, "", cryptexRoot, nil, progressBytes)
 			im.Close()
 			if err != nil {
 				return fmt.Errorf("OS cryptex: %w", err)
 			}
-			linkDir := filepath.Join(*root, "System/Cryptexes")
+			linkDir := filepath.Join(root, "System/Cryptexes")
 			if err := os.MkdirAll(linkDir, 0o755); err != nil {
 				return err
 			}
@@ -162,12 +169,12 @@ func install(args []string) error {
 			}
 			cacheDir = filepath.Join(cryptexRoot, "System/Library/dyld")
 		} else {
-			err = extract(im, "", filepath.Join(*root, "private/preboot/Cryptexes/OS"), nil, progressBytes)
+			err = extract(im, "", filepath.Join(root, "private/preboot/Cryptexes/OS"), nil, progressBytes)
 			im.Close()
 			if err != nil {
 				return fmt.Errorf("OS cryptex: %w", err)
 			}
-			cacheDir = filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
+			cacheDir = filepath.Join(root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
 		}
 	}
 
@@ -179,31 +186,31 @@ func install(args []string) error {
 
 	step("registry")
 	treePath := img(fw.deviceTree)
-	if *local {
+	if source != nil {
 		treePath += ".local"
 	}
-	if err := installRegistry(*root, treePath); err != nil {
+	if err := installRegistry(root, treePath); err != nil {
 		return fmt.Errorf("registry: %w", err)
 	}
 
 	step("data")
-	if *device == macDevice {
-		if err := prepareMacOSData(*root); err != nil {
+	if fw == firmwares[macDevice] {
+		if err := prepareMacOSData(root); err != nil {
 			return fmt.Errorf("macOS data volume: %w", err)
 		}
 	} else {
-		if err := prepareData(*root, *ikernel, false); err != nil {
+		if err := prepareData(root, ikernel, false); err != nil {
 			return fmt.Errorf("data volume: %w", err)
 		}
 	}
 
 	// What scripts/demo.sh marks a root it installed with.
 	for _, f := range []string{".system-volume", "private/var/.data-volume"} {
-		if err := os.WriteFile(filepath.Join(*root, f), nil, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, f), nil, 0o644); err != nil {
 			return err
 		}
 	}
-	if !*keep && !*local {
+	if !keep && source == nil {
 		for _, name := range []string{fw.systemImage, fw.cryptexImage} {
 			if name == "" {
 				continue

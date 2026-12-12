@@ -12,6 +12,7 @@
 // run as the app's user carries the packets: `relay` is its command line, to which the number
 // of the inherited socket is appended.
 #pragma once
+#if defined(__ANDROID__)
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <media/NdkImageReader.h>
@@ -334,3 +335,25 @@ class DisplayOut {
   double since_ = 0;
   uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, waited_ = 0, failures_ = 0;
 };
+#else
+#include <cstdint>
+#include <string>
+
+// Native Linux currently uses ikernel's copied panel link. Refuse the Android
+// buffer relay explicitly rather than trying to load Android window libraries.
+class DisplayOut {
+ public:
+  explicit DisplayOut(void (*say)(const char*, ...)) : say_(say) {}
+  bool start(uint32_t, uint32_t, const std::string&) {
+    say_("native direct display is unavailable; using the copied panel link");
+    return false;
+  }
+  uint32_t width() const { return 0; }
+  uint32_t height() const { return 0; }
+  bool showing() const { return false; }
+  void note_presented() {}
+
+ private:
+  void (*say_)(const char*, ...);
+};
+#endif

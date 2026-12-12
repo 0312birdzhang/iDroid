@@ -711,7 +711,9 @@ Sys listen_socket(int fd, int backlog) {
   if (!getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) && (domain == AF_INET || domain == AF_INET6) &&
       setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
     ILOG(kMissing, "listen fd %d: not bound to the loopback interface (%s)", fd, strerror(errno));
-  return host(listen(fd, backlog));
+  int result = listen(fd, backlog);
+  if (result == 0) kevent::socket_listening(fd);
+  return host(result);
 }
 
 // (fd, sockaddr* peer, socklen_t* len)

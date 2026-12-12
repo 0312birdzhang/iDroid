@@ -149,16 +149,10 @@ int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out) {
   return path::resolve(gpth, follow, host_out, nullptr, base);
 }
 
-Sys open_camera(int flags, uint8_t stream) {
-  if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
-    return Sys::fail(d::EACCES_);
-  sockaddr_un address{};
-  address.sun_family = AF_UNIX;
-  if (snprintf(address.sun_path, sizeof(address.sun_path), "%s/../camera.sock", path::root()) >=
-      static_cast<int>(sizeof(address.sun_path))) return Sys::fail(d::ENAMETOOLONG_);
+Sys open_private_stream(const sockaddr_un& address, int flags, int request = -1) {
   int fd = socket(AF_UNIX, SOCK_STREAM | ((flags & O_CLOEXEC) ? SOCK_CLOEXEC : 0), 0);
   if (fd < 0) return host(fd);
-  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+  if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
     const int err = errno;
     close(fd);
     return Sys::fail(d::err(err));
@@ -169,11 +163,14 @@ Sys open_camera(int flags, uint8_t stream) {
     close(fd);
     return Sys::fail(d::EACCES_);
   }
-  const ssize_t sent = send(fd, &stream, sizeof(stream), MSG_NOSIGNAL);
-  if (sent != sizeof(stream)) {
-    const int err = sent < 0 ? errno : EIO;
-    close(fd);
-    return Sys::fail(d::err(err));
+  if (request >= 0) {
+    const auto stream = static_cast<uint8_t>(request);
+    const ssize_t sent = send(fd, &stream, sizeof(stream), MSG_NOSIGNAL);
+    if (sent != sizeof(stream)) {
+      const int err = sent < 0 ? errno : EIO;
+      close(fd);
+      return Sys::fail(d::err(err));
+    }
   }
   if ((flags & O_NONBLOCK) && fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
     const int err = errno;
@@ -181,6 +178,34 @@ Sys open_camera(int flags, uint8_t stream) {
     return Sys::fail(d::err(err));
   }
   return host(fd);
+}
+
+Sys open_camera(int flags, uint8_t stream) {
+  if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
+    return Sys::fail(d::EACCES_);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  const char* socket_path = getenv("IDROID_CAMERA_SOCKET");
+  const int path_length = socket_path && *socket_path
+      ? snprintf(address.sun_path, sizeof(address.sun_path), "%s", socket_path)
+      : snprintf(address.sun_path, sizeof(address.sun_path), "%s/../camera.sock", path::root());
+  if (path_length < 0 || path_length >= static_cast<int>(sizeof(address.sun_path)))
+    return Sys::fail(d::ENAMETOOLONG_);
+  return open_private_stream(address, flags, stream);
+}
+
+// locationd is the sole reader of the local GNSS feed. It distributes locations
+// to apps through Core Location, applying the guest's normal authorization.
+Sys open_gps(int flags) {
+  if (strcmp(g_exe_path, "/usr/libexec/locationd") || (flags & O_ACCMODE) != O_RDONLY)
+    return Sys::fail(d::EACCES_);
+  const char* socket_path = getenv("IDROID_GPS_SOCKET");
+  if (!socket_path || !*socket_path) return Sys::fail(d::ENXIO_);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  if (strlen(socket_path) >= sizeof(address.sun_path)) return Sys::fail(d::ENAMETOOLONG_);
+  strcpy(address.sun_path, socket_path);
+  return open_private_stream(address, flags);
 }
 
 // The actuator (guest/audio): the waveform of iOS's haptics, to the app that has a motor to
@@ -256,6 +281,7 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   }
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
+  if (!strcmp(host_path, "/dev/idroid-gps")) return open_gps(lflags);
   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
   if (!strcmp(host_path, hostlink::kAudioDevice)) {
     // The speaker is the audio server's alone: the volume link's owner is whoever holds it,

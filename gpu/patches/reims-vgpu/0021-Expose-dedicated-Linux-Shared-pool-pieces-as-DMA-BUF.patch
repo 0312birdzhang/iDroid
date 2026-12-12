@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BirdZhang <0312birdzhang@gmail.com>
+Date: Sat, 12 Dec 2026 20:08:15 +0800
+Subject: [PATCH] Expose dedicated Linux Shared pool pieces as DMA-BUF
+ descriptors
+
+Upstream-Status: Pending
+Signed-off-by: BirdZhang <0312birdzhang@gmail.com>
+---
+ crates/reims-vgpu-c/src/graphics.rs     |  8 ++++++
+ crates/reims-vgpu/src/lib.rs            |  3 ++
+ crates/reims-vgpu/src/pool.rs           |  3 ++
+ crates/reims-vgpu/src/pool/rt_blocks.rs | 37 +++++++++++++++++++++++++
+ 4 files changed, 51 insertions(+)
+
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index cfb172d95221b6f8500b6a9088d5f3c03afab292..083c7356c537b8940d51d4877cee12fc4c2baf9b 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -1573,3 +1573,11 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
+ 
+ #[cfg(test)]
+ mod tests;
++
++/// Returns an owned DMA-BUF descriptor for the mapping in pool_add, or -1.
++#[cfg(target_os = "linux")]
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_pool_dma_fd(address: usize) -> i32 {
++    use std::os::fd::IntoRawFd;
++    reims_vgpu::pool_dma_fd(address).map_or(-1, IntoRawFd::into_raw_fd)
++}
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index 9fc1a3b8bedf24fa160bb5e2281ddab3508d8488..0e7633a945d59f5ec14126e878c6a47ee00b1088 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -70,3 +70,6 @@ pub use reims_vgpu_window::{
+     MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn, WindowCallbacks,
+     WindowConfig,
+ };
++
++#[cfg(target_os = "linux")]
++pub use pool::pool_dma_fd;
+diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
+index 5f7f4278c77b2755a5d981e88d8f4683ef20ce97..a4c55c22f801751fa9b294282e5ecaafa76fe230 100644
+--- a/crates/reims-vgpu/src/pool.rs
++++ b/crates/reims-vgpu/src/pool.rs
+@@ -1765,3 +1765,6 @@ fn first_fit(range: PoolConfig, pieces: &BTreeMap<u64, Piece>, length: u64) -> O
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(target_os = "linux")]
++pub use rt_blocks::pool_dma_fd;
+diff --git a/crates/reims-vgpu/src/pool/rt_blocks.rs b/crates/reims-vgpu/src/pool/rt_blocks.rs
+index 5b2c4de19d97b8a53bdbd3632c3bf0d54c1aa339..0076f4c861b9dae707983eea70afcdbc01e5e905 100644
+--- a/crates/reims-vgpu/src/pool/rt_blocks.rs
++++ b/crates/reims-vgpu/src/pool/rt_blocks.rs
+@@ -101,6 +101,20 @@ impl BlockSource for RtBlocks {
+         };
+         let started = trace::on().then(trace::now);
+         let began = reims_vgpu_vulkan::core::long_waits::begin();
++        #[cfg(target_os = "linux")]
++        let mut export = None;
++        #[cfg(target_os = "linux")]
++        let taken = if matches!(class, MemoryClass::Shared)
++            && std::env::var_os("IDROID_POOL_DMA_BUF").is_some()
++        {
++            self.device.rt().shared_dma_buf(len).map(|(block, fd)| {
++                export = Some(fd);
++                block
++            })
++        } else {
++            self.device.rt().take_block(rt_class, len)
++        };
++        #[cfg(not(target_os = "linux"))]
+         let taken = self.device.rt().take_block(rt_class, len);
+         began.end("pool-take");
+         if let Some(started) = started {
+@@ -129,6 +143,10 @@ impl BlockSource for RtBlocks {
+             gpu_address,
+             contents: block.contents,
+         };
++        #[cfg(target_os = "linux")]
++        if let (Some(ptr), Some(fd)) = (block.contents, export) {
++            DMA_FDS.lock().insert(ptr.as_ptr() as usize, fd);
++        }
+         self.known.know(block.clone());
+         self.held.lock().insert(info.id, block);
+         Ok(info)
+@@ -139,6 +157,10 @@ impl BlockSource for RtBlocks {
+     fn release_block(&self, block: BlockId) -> Result<(), BlockError> {
+         let handle = self.held.lock().remove(&block);
+         let handle = handle.ok_or(BlockError::NotHeld)?;
++        #[cfg(target_os = "linux")]
++        if let Some(ptr) = handle.contents {
++            DMA_FDS.lock().remove(&(ptr.as_ptr() as usize));
++        }
+         self.known.forget(handle.id);
+         // The source's own device made it, so rt's one refusal, another device's block, cannot
+         // be; rt drops the handle all the same.
+@@ -246,6 +268,10 @@ impl Drop for RtBlocks {
+     fn drop(&mut self) {
+         let held = std::mem::take(self.held.get_mut());
+         for block in held.into_values() {
++            #[cfg(target_os = "linux")]
++            if let Some(ptr) = block.contents {
++                DMA_FDS.lock().remove(&(ptr.as_ptr() as usize));
++            }
+             self.known.forget(block.id);
+             let _ = self.device.rt().release_block(block);
+         }
+@@ -391,3 +417,14 @@ mod tests {
+         });
+     }
+ }
++
++// One dedicated allocation per piece. A callback duplicates its fd before releasing the lock.
++#[cfg(target_os = "linux")]
++static DMA_FDS: std::sync::LazyLock<Mutex<HashMap<usize, std::os::fd::OwnedFd>>> =
++    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
++
++/// Duplicate the descriptor for a live pool callback's mapping.
++#[cfg(target_os = "linux")]
++pub fn pool_dma_fd(address: usize) -> Option<std::os::fd::OwnedFd> {
++    DMA_FDS.lock().get(&address)?.try_clone().ok()
++}

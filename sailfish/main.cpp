@@ -1,0 +1,886 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "camera-link.h"
+#include "direct-display.h"
+#include "firmware-setup.h"
+#include "host-hardware.h"
+#include "location-link.h"
+
+#include <QBackingStore>
+#include <QCommandLineParser>
+#include <QDebug>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QExposeEvent>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QImage>
+#include <QJsonDocument>
+#include <QLockFile>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPlatformSurfaceEvent>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QQmlContext>
+#include <QQuickView>
+#include <QSaveFile>
+#include <QScreen>
+#include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimeZone>
+#include <QTimer>
+#include <QTouchEvent>
+#include <QUuid>
+#include <QWindow>
+#include <QtEndian>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <limits>
+#include <memory>
+#include <vector>
+#include <unistd.h>
+
+namespace {
+
+constexpr quint32 frameMagic = 0x42464449;
+constexpr quint32 powerMagic = 0x57504449;
+constexpr quint32 sensorRateMagic = 0x52534449;
+constexpr quint32 sensorMagic = 0x4e534449;
+constexpr quint32 timeMagic = 0x4d544449;
+constexpr quint32 touchMagic = 0x43544449;
+constexpr quint32 keyMagic = 0x594b4449;
+constexpr quint32 noPicturesMagic = 0x504e4449;
+constexpr int maxPanelSize = 4096;
+constexpr int mouseContact = -1;
+constexpr int unusedContact = -2;
+
+enum TouchPhase : quint32 { Down, Move, Up, Cancel };
+enum class Renderer { Stopped, StartingGpu, Gpu, Cpu };
+enum class RenderMode { Auto, GpuCopy, Cpu };
+
+const QString gpuPath = QStringLiteral("/usr/libexec/droid-hybris/system/bin/harbour-guest-panel");
+const QString nativeGpuPath = QStringLiteral("/usr/libexec/harbour-guest-panel/native-gpu");
+const QString displayRelay = QStringLiteral("/usr/libexec/harbour-guest-panel/display-relay");
+const QString dnsDaemon = QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-dns");
+const QString cameraProvider = QStringLiteral("/usr/share/harbour-guest-panel/guest/ISP.mediacapture");
+const QString locationProvider = QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-gps.dylib");
+
+quint32 floatBits(float value) {
+    quint32 bits;
+    static_assert(sizeof(bits) == sizeof(value), "panel coordinates are 32-bit floats");
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+bool sameFileContents(const QString& source, const QString& destination) {
+    QFile input(source);
+    QFile output(destination);
+    return !QFileInfo(destination).isSymLink()
+        && input.open(QIODevice::ReadOnly) && output.open(QIODevice::ReadOnly)
+        && input.size() == output.size() && input.readAll() == output.readAll()
+        && input.error() == QFile::NoError && output.error() == QFile::NoError;
+}
+
+bool installGpuBundle(const QString& root) {
+    const QString canonicalRoot = QFileInfo(root).canonicalFilePath();
+    const QDir extensions(root + QStringLiteral("/System/Library/Extensions"));
+    if (canonicalRoot.isEmpty() || !extensions.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
+        return false;
+
+    const QString name = QStringLiteral("reims-graphics.bundle");
+    const QDir source(gpuPath + QLatin1Char('/') + name);
+    const QString destination = extensions.filePath(name);
+    const QStringList members = {QStringLiteral("reims-graphics"), QStringLiteral("Info.plist"),
+                                 QStringLiteral("wire-version-3"), QStringLiteral("_CodeSignature/CodeResources")};
+    const QFileInfo existing(destination);
+    bool current = existing.isDir() && !existing.isSymLink()
+        && !QFileInfo(QDir(destination).filePath(QStringLiteral("_CodeSignature"))).isSymLink();
+    for (const QString& member : members) {
+        if (!current) break;
+        current = sameFileContents(source.filePath(member), QDir(destination).filePath(member));
+    }
+    if (current) return true;
+
+    QTemporaryDir staged(extensions.filePath(QStringLiteral(".guest-panel-bundle-XXXXXX")));
+    if (!staged.isValid()) return false;
+    const QDir bundle(staged.path());
+    if (!bundle.mkdir(QStringLiteral("_CodeSignature"))) return false;
+    for (const QString& member : members) {
+        if (!QFile::copy(source.filePath(member), bundle.filePath(member))) return false;
+    }
+
+    QString backup;
+    if (existing.exists() || existing.isSymLink()) {
+        backup = extensions.filePath(QStringLiteral(".guest-panel-previous-bundle-") + QUuid::createUuid().toString());
+        if (!QDir().rename(destination, backup)) return false;
+    }
+    if (!QDir().rename(staged.path(), destination)) {
+        if (!backup.isEmpty()) QDir().rename(backup, destination);
+        return false;
+    }
+    staged.setAutoRemove(false);
+    return true;
+}
+
+void stopProcess(QProcess& process, int timeout) {
+    if (process.state() == QProcess::NotRunning) return;
+    process.terminate();
+    if (!process.waitForFinished(timeout)) {
+        process.kill();
+        process.waitForFinished(1000);
+    }
+}
+
+QString runFwprep(const QStringList& arguments) {
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(packagedFwprep(), arguments, QIODevice::ReadOnly);
+    if (!process.waitForFinished(10000)) {
+        const QString error = process.errorString();
+        stopProcess(process, 500);
+        return error;
+    }
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        const QString error = QString::fromLocal8Bit(process.readAll()).trimmed();
+        return error.isEmpty() ? QStringLiteral("fwprep %1 exited with status %2").arg(arguments.first()).arg(process.exitCode()) : error;
+    }
+    return {};
+}
+
+QString prepareGuestDns(const QString& root) {
+    const QString canonicalRoot = QDir(root).canonicalPath();
+    const QDir libexec(QDir(root).filePath(QStringLiteral("usr/libexec")));
+    if (canonicalRoot.isEmpty() || !libexec.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
+        return QStringLiteral("Cannot find usr/libexec in the guest root");
+
+    const QString destination = libexec.filePath(QStringLiteral("idroid-dns"));
+    if (!QFileInfo(destination).isExecutable() || !sameFileContents(dnsDaemon, destination)) {
+        QFile input(dnsDaemon);
+        if (!input.open(QIODevice::ReadOnly)) return input.errorString();
+        const QByteArray bytes = input.readAll();
+        if (bytes.isEmpty() || input.error() != QFile::NoError)
+            return QStringLiteral("Cannot read %1").arg(dnsDaemon);
+        QSaveFile output(destination);
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()
+            || !output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                | QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther)
+            || !output.commit())
+            return output.errorString();
+    }
+
+    return runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
+}
+
+void syncGuestTimezone(const QString& root) {
+    const QString zone = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+    if (zone.isEmpty() || QDir::isAbsolutePath(zone) || zone.split(QLatin1Char('/')).contains(QStringLiteral(".."))
+        || !QFileInfo(QDir(root).filePath(QStringLiteral("usr/share/zoneinfo.default/") + zone)).isFile())
+        return;
+    const QDir directory(QDir(root).filePath(QStringLiteral("private/var/db/timezone")));
+    const QString canonical = QDir(root).canonicalPath();
+    if (canonical.isEmpty() || !directory.canonicalPath().startsWith(canonical + QLatin1Char('/')))
+        return;
+    const QString target = QStringLiteral("/var/db/timezone/zoneinfo/") + zone;
+    const QString localtime = directory.filePath(QStringLiteral("localtime"));
+    if (QFileInfo(localtime).symLinkTarget() == target) return;
+    const QByteArray pending = QFile::encodeName(directory.filePath(QStringLiteral(".idroid-timezone-") + QUuid::createUuid().toString()));
+    if (::symlink(QFile::encodeName(target).constData(), pending.constData()) != 0) {
+        qWarning("Could not stage the Sailfish time zone in iOS");
+        return;
+    }
+    if (::rename(pending.constData(), QFile::encodeName(localtime).constData()) != 0) {
+        ::unlink(pending.constData());
+        qWarning("Could not set the iOS time zone");
+    }
+}
+
+class PanelWindow : public QWindow {
+public:
+    PanelWindow() : backingStore(this), direct(this) {
+        setTitle(QGuiApplication::applicationDisplayName());
+        setSurfaceType(QSurface::RasterSurface);
+        if (collectStats) statsClock.start();
+        socket.setReadBufferSize(1024 * 1024);
+        connect(&socket, &QTcpSocket::readyRead, this, &PanelWindow::receive);
+        connect(&socket, &QTcpSocket::connected, this, [this] {
+            selectPictures();
+            hardware.sendRinger();
+            updateLocationActivity();
+        });
+        connect(&socket, &QTcpSocket::disconnected, this, [this] {
+            hardware.stopSensors();
+            frame = QImage();
+            incoming = QImage();
+            headerBytes = pixelBytes = 0;
+            panelOn = true;
+            contacts.fill(Contact());
+            updateLocationActivity();
+            requestUpdate();
+        });
+        connect(this, &QWindow::activeChanged, this, &PanelWindow::updateLocationActivity);
+        connect(&hardware, &HostHardware::ringerChanged, this, [this](bool ringing) {
+            packet({keyMagic, 0x0b, 0x2e, ringing ? 1u : 0u, 0});
+        });
+        connect(&hardware, &HostHardware::sensorSample, this, &PanelWindow::sendSensor);
+        connect(&direct, &DirectDisplay::activeChanged, this, [this] {
+            selectPictures();
+            requestUpdate();
+        });
+        connect(&direct, &DirectDisplay::linkLost, this, [this] {
+            gpuProbe.stop();
+            // A new TCP client gets the current picture even if iOS is idle.
+            releaseContacts();
+            socket.abort();
+        });
+        connect(&direct, &DirectDisplay::frameDone, this, [this] { recordFrame("Wayland callbacks"); });
+        connect(&retry, &QTimer::timeout, this, [this] {
+            if (guest.state() == QProcess::Running && socket.state() == QAbstractSocket::UnconnectedState)
+                socket.connectToHost(QHostAddress::LocalHost, port);
+        });
+        connect(&guest, &QProcess::started, this, [this] { retry.start(300); });
+        connect(&guest, &QProcess::errorOccurred, this, [this](QProcess::ProcessError reason) {
+            if (reason == QProcess::FailedToStart && renderer != Renderer::Stopped) fail(guest.errorString());
+        });
+        connect(&guest, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+                this, [this](int status, QProcess::ExitStatus reason) {
+            if (renderer == Renderer::Stopped) return;
+            fail(localized("iOS stopped (%1).", "iOS 已退出（%1）。")
+                 .arg(reason == QProcess::CrashExit ? QStringLiteral("signal") : QString::number(status)));
+        });
+        connect(&gpuProbe, &QTimer::timeout, this, &PanelWindow::checkGpu);
+        connect(&gpuHost, &QProcess::errorOccurred, this, [this](QProcess::ProcessError reason) {
+            if (reason == QProcess::FailedToStart) gpuFailed(gpuHost.errorString());
+        });
+        connect(&gpuHost, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+                this, [this](int code, QProcess::ExitStatus) {
+            gpuFailed(localized("GPU renderer exited (%1).", "GPU 渲染进程已退出（%1）。").arg(code));
+        });
+    }
+
+    ~PanelWindow() override {
+        renderer = Renderer::Stopped;
+        hardware.stop();
+        location.close();
+        gpuProbe.stop();
+        retry.stop();
+        stopProcess(guest, 1000);
+        cameraThread.quit();
+        cameraThread.wait();
+        stopProcess(gpuHost, 3000);
+        direct.stop();
+    }
+
+    void start(const QString& directory, const QString& installed, RenderMode mode) {
+        const QDir firmwareDir(installed);
+        firmware = firmwareDir.absolutePath();
+        root = firmwareDir.filePath(QStringLiteral("root"));
+        kernel = packagedKernel();
+        if (!QFileInfo(kernel).isExecutable()) kernel = firmwareDir.filePath(QStringLiteral("ikernel"));
+        if (!QFileInfo(kernel).isExecutable()) {
+            fail(localized("Could not find ikernel.", "找不到 ikernel。"));
+            return;
+        }
+        sessionLock.reset(new QLockFile(QDir(directory).filePath(QStringLiteral(".guest-panel.lock"))));
+        sessionLock->setStaleLockTime(0);
+        if (!sessionLock->tryLock(0)) {
+            fail(localized("Could not lock the prepared iOS system.", "无法独占当前 iOS 系统。"));
+            return;
+        }
+        // Install the bridge and register its Mach service before starting launchd.
+        const QString dnsError = prepareGuestDns(root);
+        if (dnsError.isEmpty())
+            qInfo("iOS DNS bridge prepared");
+        else
+            qWarning("Could not prepare the iOS DNS bridge: %s", qPrintable(dnsError));
+        const QString registryError = runFwprep({QStringLiteral("registry"), QStringLiteral("-root"), root});
+        if (!registryError.isEmpty()) qWarning("Could not update the iOS hardware registry: %s", qPrintable(registryError));
+        syncGuestTimezone(root);
+        const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+        scratch = cache.filePath(QStringLiteral("scratch"));
+        if (!QDir().mkpath(scratch)) {
+            fail(localized("Could not create %1.", "无法创建 %1。").arg(scratch));
+            return;
+        }
+        const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (!runtime.isEmpty())
+            runtimeDirectory.reset(new QTemporaryDir(QDir(runtime).filePath(QStringLiteral("idroid-XXXXXX"))));
+        prepareCamera();
+        prepareLocation();
+        QTcpServer reservation;
+        if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
+            fail(localized("Could not allocate a local display port.", "无法分配本地显示端口。"));
+            return;
+        }
+        port = reservation.serverPort();
+        reservation.close();
+        log = cache.filePath(QStringLiteral("ikernel.log"));
+        gpuLog = cache.filePath(QStringLiteral("gpu-host.log"));
+        if (mode == RenderMode::Cpu) {
+            renderer = Renderer::Cpu;
+            startup = localized("Starting iOS on the CPU…", "正在用 CPU 启动 iOS…");
+            startGuest();
+        } else {
+            startGpu(cache.filePath(QStringLiteral("gpu")), mode == RenderMode::Auto);
+        }
+    }
+
+protected:
+    bool event(QEvent* event) override {
+        if (event->type() == QEvent::UpdateRequest) {
+            draw();
+            return true;
+        }
+        if (event->type() == QEvent::WindowDeactivate) releaseContacts();
+        if (event->type() == QEvent::PlatformSurface
+            && static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+            direct.surfaceDestroyed();
+        return QWindow::event(event);
+    }
+
+    void exposeEvent(QExposeEvent*) override {
+        updateLocationActivity();
+        draw();
+    }
+    void resizeEvent(QResizeEvent*) override {
+        releaseContacts();
+        requestUpdate();
+    }
+
+    void touchEvent(QTouchEvent* event) override {
+        event->accept();
+        if (event->type() == QEvent::TouchCancel) {
+            releaseContacts();
+            return;
+        }
+        for (const auto& point : event->touchPoints()) {
+            switch (point.state()) {
+            case Qt::TouchPointPressed: forwardTouch(point.id(), Down, point.pos()); break;
+            case Qt::TouchPointMoved: forwardTouch(point.id(), Move, point.pos()); break;
+            case Qt::TouchPointReleased: forwardTouch(point.id(), Up, point.pos()); break;
+            default: break;
+            }
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->source() == Qt::MouseEventNotSynthesized && event->button() == Qt::LeftButton)
+            forwardTouch(mouseContact, Down, event->localPos());
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (event->source() == Qt::MouseEventNotSynthesized && event->buttons().testFlag(Qt::LeftButton))
+            forwardTouch(mouseContact, Move, event->localPos());
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->source() == Qt::MouseEventNotSynthesized && event->button() == Qt::LeftButton)
+            forwardTouch(mouseContact, Up, event->localPos());
+    }
+
+private:
+    struct Contact {
+        int id = unusedContact;
+        float x = 0;
+        float y = 0;
+    };
+
+    void startGpu(const QString& workDir, bool allowDirect) {
+        renderer = Renderer::StartingGpu;
+        startup = localized("Starting the GPU…", "正在启动 GPU…");
+        nativeGpu = !QFileInfo(QStringLiteral("/system/bin/linker64")).isExecutable()
+                    && QFileInfo(nativeGpuPath + QStringLiteral("/gpu-host")).isExecutable();
+        // On the native backend only, Auto keeps QuartzCore software compositing.
+        // The full Metal compositor remains selectable with --renderer gpu-copy.
+        appsOnlyGpu = nativeGpu && allowDirect;
+        const QString executable = gpuExecutable();
+        if (!QFileInfo(executable).isExecutable() || !QDir().mkpath(workDir) || !installGpuBundle(root)) {
+            QFile output(gpuLog);
+            if (output.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                output.write("Could not prepare the Vulkan renderer or the Metal bundle.\n");
+            gpuFailed(localized("Could not prepare GPU support.", "无法准备 GPU 支持。"));
+            return;
+        }
+        gpuWorkDir = workDir;
+        if (!nativeGpu && allowDirect && QFileInfo(displayRelay).isExecutable()) {
+            displaySocket = direct.listen();
+            if (displaySocket.isEmpty()) qInfo("iOS panel: native Wayland display unavailable; using copied display");
+        }
+        launchGpu();
+    }
+
+    QString gpuExecutable() const {
+        return nativeGpu ? nativeGpuPath + QStringLiteral("/gpu-host") : gpuPath + QStringLiteral("/libgpuhost.so");
+    }
+
+    void launchGpu() {
+        renderer = Renderer::StartingGpu;
+        gpuSocket = QStringLiteral("@harbour-guest-panel-") + QUuid::createUuid().toString();
+        auto environment = QProcessEnvironment::systemEnvironment();
+        if (nativeGpu) {
+            environment.insert(QStringLiteral("LD_LIBRARY_PATH"), nativeGpuPath + QStringLiteral(":/usr/lib/sailfish-native"));
+            environment.insert(QStringLiteral("VK_ICD_FILENAMES"), nativeGpuPath + QStringLiteral("/freedreno_icd.json"));
+            environment.insert(QStringLiteral("IDROID_POOL_DMA_BUF"), QStringLiteral("1"));
+        } else {
+            environment.insert(QStringLiteral("LD_LIBRARY_PATH"), gpuPath);
+        }
+        environment.insert(QStringLiteral("XDG_CACHE_HOME"), gpuWorkDir);
+        environment.insert(QStringLiteral("TMPDIR"), gpuWorkDir);
+        QStringList arguments{QStringLiteral("-v"), QStringLiteral("--surface-ram"), QStringLiteral("256")};
+        if (!displaySocket.isEmpty()) {
+            environment.insert(QStringLiteral("IDROID_DISPLAY_SOCKET"), QString::fromLatin1(displaySocket));
+            environment.insert(QStringLiteral("LD_PRELOAD"), gpuPath + QStringLiteral("/libidroid_refresh.so"));
+            arguments << QStringLiteral("--display") << (QStringLiteral("/system/bin/env -u LD_PRELOAD ") + displayRelay);
+        }
+        arguments << gpuSocket;
+        gpuHost.setProcessEnvironment(environment);
+        gpuHost.setWorkingDirectory(gpuWorkDir);
+        gpuHost.setProcessChannelMode(QProcess::MergedChannels);
+        gpuHost.setStandardOutputFile(gpuLog);
+        gpuClock.start();
+        gpuLogOffset = 0;
+        gpuLogTail.clear();
+        gpuProbe.start(100);
+        gpuHost.start(gpuExecutable(), arguments, QIODevice::ReadOnly);
+    }
+
+    void checkGpu() {
+        if (renderer == Renderer::Gpu) {
+            checkDisplay();
+            return;
+        }
+        QFile output(gpuLog);
+        const QByteArray ready = "gpu-host: listening on " + gpuSocket.toUtf8() + '\n';
+        if (gpuHost.state() == QProcess::Running && output.open(QIODevice::ReadOnly)
+            && output.read(128 * 1024).contains(ready)) {
+            if (displaySocket.isEmpty()) gpuProbe.stop();
+            else gpuProbe.setInterval(1000);
+            renderer = Renderer::Gpu;
+            startup = localized("Starting iOS with the GPU…", "正在用 GPU 启动 iOS…");
+            startGuest();
+        } else if (gpuClock.elapsed() >= 15000) {
+            gpuFailed(localized("GPU initialization timed out.", "GPU 初始化超时。"));
+        }
+    }
+
+    void checkDisplay() {
+        QFile output(gpuLog);
+        if (!output.open(QIODevice::ReadOnly) || !output.seek(gpuLogOffset)) return;
+        QByteArray logLines = gpuLogTail + output.read(128 * 1024);
+        gpuLogOffset = output.pos();
+        gpuLogTail = logLines.right(256);
+        if (!logLines.contains("reims-vgpu: no window: display 0's window stays empty")
+            && !logLines.contains("the display: the relay cannot run")
+            && !logLines.contains("the display: no image reader")
+            && !logLines.contains("the display: the image reader has no window"))
+            return;
+        qWarning("iOS panel: native display initialization failed; using copied display");
+        gpuProbe.stop();
+        direct.stop();
+        releaseContacts();
+        socket.abort();
+    }
+
+    void gpuFailed(const QString& reason) {
+        if (renderer == Renderer::StartingGpu) {
+            if (!displaySocket.isEmpty()) {
+                qWarning("iOS panel: retrying the GPU without native display: %s", qPrintable(reason));
+                renderer = Renderer::Stopped;
+                gpuProbe.stop();
+                stopProcess(gpuHost, 1000);
+                direct.stop();
+                displaySocket.clear();
+                launchGpu();
+                return;
+            }
+            renderer = Renderer::Cpu;
+            gpuProbe.stop();
+            stopProcess(gpuHost, 1000);
+            QFile output(gpuLog);
+            if (output.open(QIODevice::WriteOnly | QIODevice::Append))
+                output.write("CPU fallback: " + reason.toUtf8() + '\n');
+            startup = localized("GPU unavailable. Starting iOS on the CPU…", "GPU 不可用，正在用 CPU 启动 iOS…");
+            startGuest();
+        } else if (renderer == Renderer::Gpu) {
+            fail(reason + QStringLiteral("\n") + gpuLog);
+        }
+    }
+
+    void prepareCamera() {
+        if (!runtimeDirectory || !runtimeDirectory->isValid() || !QFileInfo(cameraProvider).isReadable()) return;
+        std::unique_ptr<CameraLink> bridge(new CameraLink);
+        const QJsonObject lenses = bridge->discover();
+        if (lenses.isEmpty()) return;
+        const QDir runtime(runtimeDirectory->path());
+        const QString socketPath = runtime.filePath(QStringLiteral("camera.sock"));
+        const QString inventoryPath = runtime.filePath(QStringLiteral("camera-capabilities.json"));
+        QSaveFile inventory(inventoryPath);
+        const QByteArray json = QJsonDocument(lenses).toJson(QJsonDocument::Compact);
+        if (!inventory.open(QIODevice::WriteOnly) || inventory.write(json) != json.size() || !inventory.commit()
+            || !bridge->listen(socketPath)) {
+            qWarning("iOS camera: could not prepare the local camera link");
+            return;
+        }
+        const QString error = runFwprep({QStringLiteral("camera"), root, cameraProvider, inventoryPath});
+        if (!error.isEmpty()) {
+            qWarning("iOS camera: %s", qPrintable(error));
+            return;
+        }
+        cameraSocket = socketPath;
+        CameraLink* link = bridge.release();
+        link->setVisible(isVisible());
+        connect(this, &QWindow::visibilityChanged, link, [link](QWindow::Visibility state) {
+            link->setVisible(state != QWindow::Hidden && state != QWindow::Minimized);
+        });
+        connect(&cameraThread, &QThread::finished, link, &QObject::deleteLater);
+        link->moveToThread(&cameraThread);
+        cameraThread.start();
+        qInfo("iOS camera: prepared %d lens(es)", lenses.size());
+    }
+
+    void prepareLocation() {
+        if (!runtimeDirectory || !runtimeDirectory->isValid() || !QFileInfo(locationProvider).isReadable()) return;
+        const QString socketPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("gps.sock"));
+        if (!location.listen(socketPath)) return;
+        const QString error = runFwprep({QStringLiteral("location"), root, locationProvider});
+        if (!error.isEmpty()) {
+            qWarning("iOS GPS: %s", qPrintable(error));
+            location.close();
+            return;
+        }
+        locationSocket = socketPath;
+        updateLocationActivity();
+    }
+
+    void updateLocationActivity() {
+        location.setActive(panelOn && isActive() && isExposed() && socket.state() == QAbstractSocket::ConnectedState);
+    }
+
+    void startGuest() {
+        QStringList arguments = {QStringLiteral("--root"), root, QStringLiteral("--scratch"), scratch,
+                                 QStringLiteral("--panel-port"), QString::number(port),
+                                 QStringLiteral("--refresh"), QStringLiteral("30")};
+        QString batteryPath;
+        if (runtimeDirectory && runtimeDirectory->isValid()) {
+            batteryPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("battery.sock"));
+            arguments << QStringLiteral("--battery-socket") << batteryPath;
+        }
+        if (renderer == Renderer::Gpu) {
+            arguments << QStringLiteral("--gpu") << gpuSocket;
+            if (appsOnlyGpu) {
+                arguments << QStringLiteral("--gpu-not") << QStringLiteral("backboardd")
+                          << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
+                qInfo("iOS panel: native Vulkan for applications, CPU compositor");
+            }
+            if (cameraSocket.isEmpty()) arguments << QStringLiteral("--gpu-not") << QStringLiteral("cameracaptured");
+            arguments << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_PRECOMPILED_PIPELINES=1")
+                      << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_COMPRESSED_CG_IMAGES=1")
+                      << QStringLiteral("--guest-env") << QStringLiteral("RB_DISABLE_GPU=1")
+                      << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_COMPUTE_BLUR=1")
+                      << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_BACKDROP_COMPUTE=1");
+        } else {
+            arguments << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
+        }
+        arguments << QStringLiteral("/sbin/launchd");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("IDROID_PANEL_BIND"), QStringLiteral("127.0.0.1"));
+        environment.insert(QStringLiteral("IDROID_NETWORK_INTERFACE"), QStringLiteral("usb-ethernet"));
+        if (!cameraSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_CAMERA_SOCKET"), cameraSocket);
+        if (!locationSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_GPS_SOCKET"), locationSocket);
+        guest.setProcessEnvironment(environment);
+        guest.setWorkingDirectory(firmware);
+        guest.setProcessChannelMode(QProcess::MergedChannels);
+        guest.setStandardOutputFile(log);
+        guest.start(kernel, arguments, QIODevice::ReadOnly);
+        hardware.start(batteryPath);
+        requestUpdate();
+    }
+
+    void fail(const QString& message) {
+        renderer = Renderer::Stopped;
+        hardware.stop();
+        location.close();
+        gpuProbe.stop();
+        failure = message;
+        if (!log.isEmpty()) failure += QStringLiteral("\n\n") + log;
+        retry.stop();
+        socket.abort();
+        stopProcess(guest, 1000);
+        cameraThread.quit();
+        stopProcess(gpuHost, 3000);
+        direct.stop();
+        requestUpdate();
+    }
+
+    void receive() {
+        while (socket.bytesAvailable() > 0) {
+            if (incoming.isNull()) {
+                auto* bytes = reinterpret_cast<char*>(header.data());
+                const qint64 count = socket.read(bytes + headerBytes, header.size() - headerBytes);
+                if (count <= 0) return;
+                headerBytes += count;
+                if (headerBytes != qint64(header.size())) return;
+                headerBytes = 0;
+                const auto kind = qFromLittleEndian<quint32>(header.data());
+                const auto width = qFromLittleEndian<quint32>(header.data() + 4);
+                const auto height = qFromLittleEndian<quint32>(header.data() + 8);
+                if (kind == powerMagic) {
+                    panelOn = width != 0;
+                    if (!panelOn) releaseContacts();
+                    updateLocationActivity();
+                    requestUpdate();
+                    continue;
+                }
+                if (kind == sensorRateMagic) {
+                    hardware.setSensorInterval(width, height);
+                    continue;
+                }
+                if (kind != frameMagic || !width || !height || width > maxPanelSize || height > maxPanelSize) {
+                    socket.abort();
+                    return;
+                }
+                if (buffer.size() == QSize(width, height)) incoming.swap(buffer);
+                else incoming = QImage(width, height, QImage::Format_RGBA8888);
+                if (incoming.isNull()) {
+                    socket.abort();
+                    return;
+                }
+            }
+            const qint64 total = qint64(incoming.bytesPerLine()) * incoming.height();
+            const qint64 count = socket.read(reinterpret_cast<char*>(incoming.bits()) + pixelBytes, total - pixelBytes);
+            if (count <= 0) return;
+            pixelBytes += count;
+            if (pixelBytes != total) return;
+            pixelBytes = 0;
+            if (frame.isNull() || frame.size() != incoming.size())
+                qInfo("iOS panel frame %dx%d", incoming.width(), incoming.height());
+            frame.swap(incoming);
+            buffer.swap(incoming);
+            incoming = QImage();
+            direct.copiedFrame();
+            if (!direct.active()) {
+                copyPending = true;
+                requestUpdate();
+            }
+        }
+    }
+
+    QRectF panelRect() const {
+        if (direct.active()) return direct.pictureRect();
+        const QRectF bounds = QRectF(QPointF(), size()).adjusted(8, 8, -8, -8);
+        if (frame.isNull() || bounds.isEmpty()) return {};
+        const QSizeF fitted = QSizeF(frame.size()).scaled(bounds.size(), Qt::KeepAspectRatio);
+        return QRectF(bounds.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
+    }
+
+    void draw() {
+        const QRect bounds(QPoint(), size());
+        direct.update(isExposed() && isVisible() && panelOn && failure.isEmpty(), bounds.adjusted(8, 8, -8, -8));
+        if (!isExposed() || size().isEmpty()) return;
+        backingStore.resize(size());
+        backingStore.beginPaint(bounds);
+        {
+            QPainter painter(backingStore.paintDevice());
+            painter.fillRect(bounds, Qt::black);
+            if (!failure.isEmpty() || (frame.isNull() && !direct.active() && panelOn)) {
+                painter.setPen(Qt::white);
+                painter.drawText(bounds.adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap,
+                                 failure.isEmpty() ? startup : failure);
+            } else if (panelOn && !direct.active()) {
+                painter.drawImage(panelRect(), frame);
+            }
+        }
+        backingStore.endPaint();
+        backingStore.flush(bounds);
+        if (copyPending && !direct.active() && panelOn) recordFrame("copied frames drawn");
+        copyPending = false;
+    }
+
+    void recordFrame(const char* path) {
+        if (!collectStats) return;
+        const qint64 now = statsClock.nsecsElapsed();
+        const qint64 gap = now - lastFrame;
+        lastFrame = now;
+        if (statsPath != path || gap > 1000000000) {
+            statsPath = path;
+            intervals.clear();
+            statsStart = now;
+            return;
+        }
+        intervals.push_back(gap);
+        const qint64 elapsed = now - statsStart;
+        if (elapsed < 2000000000) return;
+        std::sort(intervals.begin(), intervals.end());
+        const size_t p95 = (intervals.size() * 95 + 99) / 100 - 1;
+        qInfo("iOS panel: %s: %zu frames in %.2f s (%.1f fps), P95 interval %.1f ms",
+              path, intervals.size(), elapsed / 1e9, intervals.size() * 1e9 / elapsed, intervals[p95] / 1e6);
+        intervals.clear();
+        statsStart = now;
+    }
+
+    void selectPictures() {
+        packet({noPicturesMagic, direct.active() ? 1u : 0u, 0, 0, 0});
+    }
+
+    void packet(const std::array<quint32, 5>& values) {
+        if (socket.state() != QAbstractSocket::ConnectedState) return;
+        std::array<uchar, 20> bytes;
+        for (size_t index = 0; index < values.size(); ++index)
+            qToLittleEndian(values[index], bytes.data() + index * sizeof(quint32));
+        socket.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
+
+    void sendSensor(quint32 sensor, float x, float y, float z) {
+        if (sensor != 5 && socket.bytesToWrite() > 4096) return;
+        timespec now{};
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+            const quint64 ns = quint64(now.tv_sec) * 1000000000ULL + quint64(now.tv_nsec);
+            packet({timeMagic, quint32(ns), quint32(ns >> 32), 0, 0});
+        }
+        packet({sensorMagic, sensor, floatBits(x), floatBits(y), floatBits(z)});
+    }
+
+    void forwardTouch(int id, TouchPhase phase, const QPointF& position) {
+        const QRectF rect = panelRect();
+        if (rect.isEmpty() || !failure.isEmpty()) return;
+        if (!panelOn) {
+            if (phase == Down && rect.contains(position)) {
+                packet({keyMagic, 0x0c, 0x30, 1, 0});
+                packet({keyMagic, 0x0c, 0x30, 0, 0});
+            }
+            return;
+        }
+        auto slot = contacts.begin();
+        while (slot != contacts.end() && slot->id != (phase == Down ? unusedContact : id)) ++slot;
+        if (slot == contacts.end()) return;
+        if (phase == Down && !rect.contains(position)) return;
+        qreal y = position.y();
+        if (phase == Down) {
+            const qreal rim = screen()->logicalDotsPerInchY() * 5.0 / 25.4;
+            if (y < rect.top() + rim) y = rect.top();
+            else if (y > rect.bottom() - rim) y = rect.bottom();
+        }
+        slot->id = phase == Up ? unusedContact : id;
+        slot->x = qBound(0.0, (position.x() - rect.left()) / rect.width(), 1.0);
+        slot->y = qBound(0.0, (y - rect.top()) / rect.height(), 1.0);
+        packet({touchMagic, quint32(slot - contacts.begin()), phase, floatBits(slot->x), floatBits(slot->y)});
+    }
+
+    void releaseContacts() {
+        for (size_t index = 0; index < contacts.size(); ++index) {
+            auto& contact = contacts[index];
+            if (contact.id == unusedContact) continue;
+            packet({touchMagic, quint32(index), Cancel, floatBits(contact.x), floatBits(contact.y)});
+            contact.id = unusedContact;
+        }
+    }
+
+    QBackingStore backingStore;
+    QTcpSocket socket;
+    std::unique_ptr<QLockFile> sessionLock;
+    std::unique_ptr<QTemporaryDir> runtimeDirectory;
+    QThread cameraThread;
+    QString cameraSocket;
+    QString locationSocket;
+    HostHardware hardware;
+    LocationLink location;
+    QProcess guest;
+    QProcess gpuHost;
+    QTimer retry;
+    QTimer gpuProbe;
+    QElapsedTimer gpuClock;
+    QElapsedTimer statsClock;
+    QImage frame;
+    QImage incoming;
+    QImage buffer;
+    Renderer renderer = Renderer::Stopped;
+    QString firmware;
+    QString root;
+    QString kernel;
+    QString scratch;
+    QString startup;
+    QString failure;
+    QString log;
+    QString gpuSocket;
+    QString gpuLog;
+    bool nativeGpu = false;
+    bool appsOnlyGpu = false;
+    QString gpuWorkDir;
+    QByteArray displaySocket;
+    qint64 gpuLogOffset = 0;
+    QByteArray gpuLogTail;
+    std::array<uchar, 16> header;
+    std::array<Contact, 5> contacts;
+    qint64 headerBytes = 0;
+    qint64 pixelBytes = 0;
+    quint16 port = 0;
+    bool panelOn = true;
+    bool copyPending = false;
+    bool collectStats = qEnvironmentVariableIsSet("IDROID_DISPLAY_STATS");
+    const char* statsPath = nullptr;
+    qint64 statsStart = 0, lastFrame = 0;
+    std::vector<qint64> intervals;
+    DirectDisplay direct;
+};
+
+}
+
+int main(int argc, char* argv[]) {
+    if (argc == 2 && std::strcmp(argv[1], "--launch") == 0) {
+        execl("/usr/bin/systemctl", "systemctl", "--user", "start", "harbour-guest-panel.service",
+              static_cast<char*>(nullptr));
+        return EXIT_FAILURE;
+    }
+    QGuiApplication application(argc, argv);
+    application.setApplicationName(QStringLiteral("harbour-guest-panel"));
+    application.setApplicationDisplayName(localized("iOS Panel", "iOS 面板"));
+    QCommandLineParser options;
+    options.addHelpOption();
+    const QCommandLineOption firmware(QStringLiteral("firmware-dir"), QStringLiteral("Directory for the IPSW and prepared iOS system."),
+                                      QStringLiteral("directory"), QDir::home().filePath(QStringLiteral("iDroid/iPhone14,7_27.2.1_24B156")));
+    options.addOption(firmware);
+    const QCommandLineOption renderer(QStringLiteral("renderer"), QStringLiteral("Renderer: auto, gpu-copy, or cpu."),
+                                      QStringLiteral("mode"), QStringLiteral("auto"));
+    options.addOption(renderer);
+    options.process(application);
+    const QString mode = options.value(renderer);
+    if (mode != QStringLiteral("auto") && mode != QStringLiteral("gpu-copy") && mode != QStringLiteral("cpu"))
+        options.showHelp(EXIT_FAILURE);
+    const auto rendererMode = mode == QStringLiteral("cpu") ? RenderMode::Cpu
+        : mode == QStringLiteral("gpu-copy") ? RenderMode::GpuCopy : RenderMode::Auto;
+    const QString directory = QDir(options.value(firmware)).absolutePath();
+    std::unique_ptr<PanelWindow> window;
+    auto openPanel = [&] {
+        const QString installed = preparedDirectory(directory);
+        if (installed.isEmpty()) return false;
+        window.reset(new PanelWindow);
+        window->showFullScreen();
+        window->start(directory, installed, rendererMode);
+        return true;
+    };
+    if (openPanel()) return application.exec();
+
+    FirmwareSetup setup(directory);
+    if (!setup.hostSupported()) qWarning().noquote() << setup.detail();
+    // Silica's ApplicationWindow is a QQuickItem and needs a view to show it.
+    QQuickView setupView;
+    setupView.setTitle(application.applicationDisplayName());
+    setupView.setResizeMode(QQuickView::SizeRootObjectToView);
+    setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);
+    setupView.setSource(QUrl(QStringLiteral("qrc:/setup/Setup.qml")));
+    if (setupView.status() != QQuickView::Ready || !setupView.rootObject()) return EXIT_FAILURE;
+    QObject::connect(&setup, &FirmwareSetup::installed, &application, [&] {
+        if (openPanel()) setupView.close();
+    });
+    setupView.showFullScreen();
+    return application.exec();
+}

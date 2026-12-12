@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BirdZhang <0312birdzhang@gmail.com>
+Date: Sat, 12 Dec 2026 20:06:20 +0800
+Subject: [PATCH] Allow CPU sharing of addressed Shared blocks via DMA-BUF on
+ Linux
+
+Upstream-Status: Pending
+Signed-off-by: BirdZhang <0312birdzhang@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/export.rs | 30 ++++++++++++-
+ crates/metal2vulkan-runtime/src/memory.rs | 55 ++++++++++++++++++-----
+ 2 files changed, 73 insertions(+), 12 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/export.rs b/crates/metal2vulkan-runtime/src/export.rs
+index 91c743c5d5aa5d3b9809776bf7b62e3809dd28c0..023c82e714510077c8783b6050002b1415e3df4e 100644
+--- a/crates/metal2vulkan-runtime/src/export.rs
++++ b/crates/metal2vulkan-runtime/src/export.rs
+@@ -174,6 +174,29 @@ impl Exports {
+ }
+ 
+ impl Device {
++    /// A dedicated Shared block for CPU mappings in another process. No foreign GPU
++    /// queue uses the fd. The consumer synchronizes CPU access against submissions.
++    #[cfg(target_os = "linux")]
++    pub fn shared_dma_buf(&self, len: u64) -> Result<(Block, std::os::fd::OwnedFd), Error> {
++        let core = self.core();
++        let handle = ExportHandle::DmaBuf;
++        if core.closed() {
++            return Err(Error::Quiesced);
++        }
++        if !core.exports.offers(handle) {
++            return Err(Error::Limit(Limit::NoExport { handle }));
++        }
++        // SAFETY: the enabled device supports DMA-BUF exports for these buffers.
++        let (memory, _) = unsafe { memory::export(core, len, handle, crate::MemoryClass::Shared) }?;
++        let raw = memory.device_memory();
++        let block = Block::claim(
++            core,
++            memory.info(),
++            memory::Block::new(memory, Arc::clone(core)),
++        );
++        Ok((block, core.exports.handle(raw, handle)?))
++    }
++
+     /// No Metal counterpart: a block of Private memory of `len` bytes rounded up to 64 KiB, as a
+     /// take's are ([`Device::take_block`]), for the consumer to place buffers in, whose memory it
+     /// shares with another API through `handle`'s kind of handle: a video decoder that writes
+@@ -245,7 +268,8 @@ impl Device {
+             }));
+         }
+         // SAFETY: the device's buffers export `handle`, its extensions enabled.
+-        let (memory, size) = unsafe { memory::export(core, len, handle) }?;
++        let (memory, size) =
++            unsafe { memory::export(core, len, handle, crate::MemoryClass::Private) }?;
+         let info = memory.info();
+         let raw = memory.device_memory();
+         let claiming = crate::host_time();
+@@ -293,7 +317,9 @@ impl Block {
+         if block.memory.mapping.is_none() || block.memory.exported() {
+             return Err(Error::Refused(Refusal::NotHostWritable { block: self.id }));
+         }
+-        block.announced.store(true, std::sync::atomic::Ordering::Release);
++        block
++            .announced
++            .store(true, std::sync::atomic::Ordering::Release);
+         Ok(())
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index 02bb491b6014879c14be44ddddca8f225926d1af..9517f4c9634a6ca784dc6b5b1cd7d156c22837a0 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -7,7 +7,7 @@
+ //! [`Device::new_buffer`](crate::Device::new_buffer) zeroes its range.
+ 
+ use crate::counters::{Counters, Gauge, Metric, Part, Site};
+-use crate::device::{lock, Core};
++use crate::device::{Core, lock};
+ use crate::error::{Error, Limit};
+ use crate::fault::RangeKind;
+ use crate::floor;
+@@ -484,7 +484,7 @@ impl Memory {
+     /// Whether it is a dedicated allocation the consumer shares with another API ([`export`],
+     /// [`export_surface`]), Private and never mapped.
+     pub(crate) fn exported(&self) -> bool {
+-        matches!(self.own, Some(Own::Export { .. }))
++        self.class == MemoryClass::Private && matches!(self.own, Some(Own::Export { .. }))
+     }
+ 
+     /// The other API's queue family, where another API shares the memory and each submission
+@@ -493,7 +493,7 @@ impl Memory {
+     /// every other block, an import of another API's memory among them.
+     pub(crate) fn handed_family(&self) -> Option<u32> {
+         match self.own {
+-            Some(Own::Export { handle, .. }) => Some(handle.family()),
++            Some(Own::Export { handle, .. }) if self.exported() => Some(handle.family()),
+             Some(Own::Surface { family, .. }) => Some(family),
+             _ => None,
+         }
+@@ -608,8 +608,9 @@ impl Block {
+     pub(crate) fn events_addressed(&self) -> Option<Arc<AtomicBool>> {
+         match &self.addressed {
+             Some(addressed) => Some(Arc::clone(addressed)),
+-            None => (self.announced.load(Ordering::Acquire))
+-                .then(|| Arc::new(AtomicBool::new(true))),
++            None => {
++                (self.announced.load(Ordering::Acquire)).then(|| Arc::new(AtomicBool::new(true)))
++            }
+         }
+     }
+ 
+@@ -2465,7 +2466,13 @@ pub(crate) unsafe fn import(
+         }));
+     }
+     let (id, allocation) = core.pool.own_numbers().map_err(undo)?;
+-    if matches!(own, Own::Import { vk_mapped: true, .. }) {
++    if matches!(
++        own,
++        Own::Import {
++            vk_mapped: true,
++            ..
++        }
++    ) {
+         // SAFETY: the allocation is host-visible, not yet mapped, and `len` is its whole size.
+         let mapped = match unsafe { device.map_memory(memory, 0, len, vk::MemoryMapFlags::empty()) }
+         {
+@@ -2693,6 +2700,7 @@ pub(crate) unsafe fn export(
+     core: &Core,
+     len: u64,
+     handle: crate::ExportHandle,
++    class: MemoryClass,
+ ) -> Result<(Memory, u64), Error> {
+     let device = &core.device;
+     let handle_type = handle.vk();
+@@ -2713,7 +2721,7 @@ pub(crate) unsafe fn export(
+     };
+     // SAFETY: the buffer is live.
+     let needs = unsafe { device.get_buffer_memory_requirements(buffer) };
+-    let index = core.memory_type(MemoryClass::Private);
++    let index = core.memory_type(class);
+     if needs.memory_type_bits & (1 << index) == 0 {
+         destroy();
+         return Err(Error::Limit(Limit::ExportType {
+@@ -2764,17 +2772,37 @@ pub(crate) unsafe fn export(
+     let address = vk::BufferDeviceAddressInfo::default().buffer(buffer);
+     // SAFETY: the buffer has device-address usage and is bound.
+     let address = unsafe { device.get_buffer_device_address(&address) };
++    let mapping = if class == MemoryClass::Shared {
++        if !address.is_multiple_of(BASE_ADDRESS) {
++            return Err(undo(Error::Limit(Limit::AllocationAddress {
++                class,
++                address,
++            })));
++        }
++        // SAFETY: the Shared type is host-visible and this allocation is still unmapped.
++        let ptr =
++            unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
++                .map_err(|result| {
++                    undo(Error::Vulkan {
++                        call: "vkMapMemory",
++                        result,
++                    })
++                })?;
++        NonNull::new(ptr.cast::<u8>()).map(Mapping)
++    } else {
++        None
++    };
+     core.counters.exported(needs.size);
+     let memory = Memory {
+         id,
+-        class: MemoryClass::Private,
++        class,
+         len,
+         allocation,
+         memory,
+         base: 0,
+         buffer,
+         address,
+-        mapping: None,
++        mapping,
+         device_local: core.device_local & (1 << index) != 0,
+         spilled: false,
+         own: Some(Own::Export {
+@@ -2980,7 +3008,14 @@ fn free_own(core: &Core, memory: &Memory, release: Option<Release>) {
+         core.counters.fall(Gauge::SurfaceBuffers);
+         return;
+     }
+-    if matches!(memory.own, Some(Own::Import { vk_mapped: true, .. })) {
++    if matches!(
++        memory.own,
++        Some(Own::Import {
++            vk_mapped: true,
++            ..
++        })
++    ) || (memory.mapping.is_some() && matches!(memory.own, Some(Own::Export { .. })))
++    {
+         // SAFETY: mapped for coherence in `import` and no GPU work uses the allocation.
+         unsafe { core.device.unmap_memory(memory.memory) };
+     }
