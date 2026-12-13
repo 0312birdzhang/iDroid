@@ -394,6 +394,9 @@ void unwatch_edge(Knote& k) {
   k.edge_token = 0;
 }
 
+// Ordinary registration data is a nonnegative fd. Edge registrations set bit 63.
+constexpr uint64_t kNetworkEvent = 1ull << 62;
+
 void* epoll_main(void*) {
   epoll_event evs[64];
   while (true) {
@@ -401,6 +404,13 @@ void* epoll_main(void*) {
     if (n < 0) continue;
     KevHold h;
     for (int i = 0; i < n; ++i) {
+      if (evs[i].data.u64 == kNetworkEvent) {
+        // The registration path takes the network lock before the kevent lock.
+        temp_unlock();
+        trap::necp_route_event();
+        g_lock.lock();
+        continue;
+      }
       int fd = evs[i].data.fd;
       uint32_t events = evs[i].events;
       if (evs[i].data.u64 >> 63) {
@@ -526,6 +536,7 @@ void wl_watchdog() {
 
 void* timer_main(void*) {
   uint64_t watchdog_at = 0;
+  uint64_t network_at = 0;
   while (true) {
     uint32_t seq = g_timer_seq.load();
     uint64_t next = UINT64_MAX;
@@ -552,6 +563,10 @@ void* timer_main(void*) {
     // The watchdog runs once a second (this loop also turns whenever a timer is set).
     {
       uint64_t now = commpage::absolute_time(), sec = ns_to_abs(1000000000ull);
+      if (now >= network_at) {
+        trap::necp_route_tick();
+        network_at = now + 3 * sec;
+      }
       if (now >= watchdog_at) {
         wl_watchdog();
         watchdog_at = commpage::absolute_time() + sec;
@@ -1556,6 +1571,16 @@ void reset_after_fork() {
   if (g_epoll >= 0) close(g_epoll);
   g_epoll = -1;
   g_threads_started = false;
+}
+
+bool watch_network(int fd) {
+  KevHold h;
+  start_threads();
+  if (fd < 0) return true;  // periodic checks only
+  epoll_event ev{};
+  ev.events = EPOLLIN;
+  ev.data.u64 = kNetworkEvent;
+  return epoll_ctl(g_epoll, EPOLL_CTL_ADD, fd, &ev) == 0;
 }
 
 trap::Sys kqueue_create() {
