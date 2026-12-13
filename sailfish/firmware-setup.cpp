@@ -3,10 +3,12 @@
 #include "firmware-setup.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocale>
 #include <QSysInfo>
 #include <QTimer>
+#include <QSettings>
 
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
@@ -65,7 +67,9 @@ QString preparedDirectory(const QString& directory) {
 QString packagedKernel() { return runtimePath + QStringLiteral("ikernel"); }
 QString packagedFwprep() { return runtimePath + QStringLiteral("fwprep"); }
 
-FirmwareSetup::FirmwareSetup(const QString& directory) : directory(directory), hostError(checkHost()) {
+FirmwareSetup::FirmwareSetup(const QString& path, int device)
+    : customDirectory(path), deviceIndex(device), hostError(checkHost()) {
+    directory = firmwareDirectory();
     connect(&process, &QProcess::readyReadStandardOutput, this, &FirmwareSetup::updateFromOutput);
     connect(&process, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
             this, &FirmwareSetup::finish);
@@ -84,11 +88,36 @@ FirmwareSetup::~FirmwareSetup() {
     }
 }
 
+QString FirmwareSetup::deviceModel() const {
+    return deviceIndex == 1 ? QStringLiteral("iPad14,1") : QStringLiteral("iPhone14,7");
+}
+
+QString FirmwareSetup::firmwareDirectory() const {
+    if (!customDirectory.isEmpty()) return QDir(customDirectory).absolutePath();
+    return QDir::home().filePath(QStringLiteral("iDroid/") + deviceModel() + QStringLiteral("_27.2.1_24B156"));
+}
+
+void FirmwareSetup::selectDevice(int index) {
+    if (busy() || !canSelectDevice() || index < 0 || index > 1 || index == deviceIndex) return;
+    deviceIndex = index;
+    directory = firmwareDirectory();
+    failed = paused = importing = false;
+    detailText.clear();
+    lastError.clear();
+    progressValue = -1;
+    QSettings().setValue(QStringLiteral("firmware/device"), deviceModel());
+    emit changed();
+}
+
 QString FirmwareSetup::title() const {
+    if (deviceIndex == 1) return localized("Set up iPadOS", "初始化 iPadOS");
     return localized("Set up iOS", "初始化 iOS");
 }
 
 QString FirmwareSetup::description() const {
+    if (deviceIndex == 1) return localized(
+        "iPad mini (6th generation), iPadOS 27.2.1. Download: 11.1 GB; allow 51 GB free (39 GB when importing). Stored separately from iPhone. Boot has not yet been verified on Sailfish.",
+        "iPad mini 6，iPadOS 27.2.1。下载约 11.1 GB，需约 51 GB 可用空间（导入需约 39 GB）。与 iPhone 分开保存，尚未验证 Sailfish 上的实际启动。");
     return localized(
         "Set up iOS 27.2.1 for iPhone 14. Downloading from Apple takes about 11.4 GB and needs about 51 GB of free space. Importing an IPSW needs about 39 GB.",
         "初始化 iPhone 14 的 iOS 27.2.1。从苹果下载约 11.4 GB，需约 51 GB 可用空间。导入已有 IPSW 需约 39 GB。");
@@ -122,7 +151,9 @@ QString FirmwareSetup::action() const {
         return importing ? localized("Cancel", "取消") : localized("Pause", "暂停");
     if (busy()) return {};
     if (failed && !importing) return localized("Retry", "重试");
-    const auto archive = QDir(directory).filePath(archiveName);
+    if (!preparedDirectory(directory).isEmpty()) return localized("Start", "启动");
+    const auto archive = QDir(directory).filePath(deviceIndex == 1
+        ? QStringLiteral("iPad_Fall_2021_27.2.1_24B156_Restore.ipsw") : archiveName);
     if (QFileInfo(archive).isFile())
         return localized("Prepare and start", "准备并启动");
     if ((paused && !importing) || QFileInfo(archive + QStringLiteral(".part")).isFile())
@@ -140,6 +171,7 @@ bool FirmwareSetup::actionEnabled() const {
 
 void FirmwareSetup::trigger() {
     if (!actionEnabled()) return;
+    QSettings().setValue(QStringLiteral("firmware/device"), deviceModel());
     if (busy()) {
         phase = Phase::Pausing;
         emit changed();
@@ -150,6 +182,22 @@ void FirmwareSetup::trigger() {
         return;
     }
 
+    const QString prepared = preparedDirectory(directory);
+    if (!prepared.isEmpty()) {
+        // Older phone roots have no identity file. fwprep writes one for iPad.
+        QFile identity(QDir(prepared).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
+        QString installedModel = QStringLiteral("iPhone14,7");
+        if (identity.open(QIODevice::ReadOnly)) {
+            for (const auto& line : identity.readAll().split('\n'))
+                if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
+        }
+        if (installedModel != deviceModel()) {
+            fail(localized("The prepared system belongs to another device.", "已准备的系统属于另一种设备。"));
+            return;
+        }
+        emit installed();
+        return;
+    }
     start(QString());
 }
 
@@ -185,7 +233,8 @@ void FirmwareSetup::start(const QString& archive) {
     process.setWorkingDirectory(directory);
     process.setStandardErrorFile(QDir(directory).filePath(QStringLiteral("setup.log")));
     QStringList arguments{QStringLiteral("setup"), QStringLiteral("-directory"), directory,
-                          QStringLiteral("-ikernel"), packagedKernel()};
+                          QStringLiteral("-ikernel"), packagedKernel(),
+                          QStringLiteral("-device"), deviceModel()};
     if (importing) arguments << QStringLiteral("-ipsw") << archive;
     process.start(helper, arguments, QIODevice::ReadOnly);
     emit changed();

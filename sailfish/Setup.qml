@@ -44,6 +44,16 @@ ApplicationWindow {
                         title: firmwareSetup.title
                     }
 
+                    ComboBox {
+                        label: qsTr("System")
+                        enabled: !firmwareSetup.busy && firmwareSetup.canSelectDevice
+                        currentIndex: firmwareSetup.selectedDevice
+                        menu: ContextMenu {
+                            MenuItem { text: "iPhone 14 — iOS"; onClicked: firmwareSetup.selectedDevice = 0 }
+                            MenuItem { text: "iPad mini 6 — iPadOS"; onClicked: firmwareSetup.selectedDevice = 1 }
+                        }
+                    }
+
                     Label {
                         x: Theme.horizontalPageMargin
                         width: parent.width - 2 * x

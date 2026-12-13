@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.6.0
-Release:    2
+Release:    3
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -32,7 +32,8 @@ ExclusiveArch: aarch64
 %global __provides_exclude_from ^(%{gpu_dir}|%{native_dir})/.*
 
 %description
-Download and prepare iOS firmware and display and control it with iDroid.
+Download and prepare iOS or iPadOS firmware.
+Display and control the prepared system with iDroid.
 
 %prep
 %setup -q
@@ -109,6 +110,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Sun Dec 13 2026 BirdZhang <0312birdzhang@gmail.com> - 0.6.0-3
+- Add separate iPadOS setup, selection, and session storage.
+
 * Sun Dec 13 2026 BirdZhang <0312birdzhang@gmail.com> - 0.6.0-2
 - Merge upstream through cf4c80a: GPU lifecycle, network readiness, timers and faster firmware preparation.
 

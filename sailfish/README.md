@@ -1,10 +1,10 @@
 # Sailfish iOS Panel
 
-Install the aarch64 RPM and open **iOS Panel** from the launcher. On a fresh installation, **Download and start** fetches the iPhone 14 iOS 27.2.1 IPSW from Apple. The download is about 11.4 GB and needs about 51 GB of available storage with the prepared system. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
+Install the aarch64 RPM and open **iOS Panel** from the launcher. Choose **iPhone 14 / iOS** or **iPad mini 6 / iPadOS** in the setup window, then download, import, or start the selected system. The last selected model is remembered. **Download and start** fetches the selected 27.2.1 (24B156) IPSW from Apple. iPadOS preparation and launch wiring are implemented; real-image boot is not yet verified. The iPhone download is about 11.4 GB (iPad: 11.1 GB) and needs about 51 GB of available storage with the prepared system. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
 
 Use **Import IPSW** to select an existing restore file for the same version and model. The app reads the selected archive in place and needs about 39 GB of free space for preparation. Both paths verify the IPSW, prepare the system, and open the iOS panel. The first iOS boot can take several minutes while it initializes its apps.
 
-Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. New installations publish a prepared `system/` directory there. The launcher also recognizes the earlier `root/` and `ikernel` layout.
+Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. iPad downloads and prepared files use `~/iDroid/iPad14,1_27.2.1_24B156`, with a separate kernel scratch arena. New installations publish a prepared `system/` directory there. The launcher also recognizes the earlier `root/` and `ikernel` layout.
 
 On boot, the launcher installs the upstream `idroid-dns` daemon and runs `fwprep job` to register it. It handles IPv4 lookups from iOS apps through the host resolver. Existing prepared systems get the bridge on their next boot.
 
@@ -50,9 +50,22 @@ build distribution remains Ubuntu 22.04.
 
 For comparisons, `harbour-guest-panel --renderer gpu-copy` keeps GPU rendering and uses the RGBA connection. `--renderer cpu` uses CPU rendering. Run one panel per prepared system. Set `IDROID_DISPLAY_STATS=1` to log the rate and P95 interval of the frames drawn over the copied path or acknowledged by a Wayland frame callback.
 
-`setup.log` is written next to the IPSW. The GPU and guest logs are `~/.cache/harbour-guest-panel/gpu-host.log` and `~/.cache/harbour-guest-panel/ikernel.log`. The panel logs to the user service journal.
+`setup.log` is written next to the IPSW. The GPU and guest logs are `gpu-host.log` and `ikernel.log` under `~/.cache/harbour-guest-panel/systems/<directory-hash>/`, alongside that system?s scratch arena and GPU work directory. The panel logs to the user service journal.
 
 For a cross-built static zlib outside the compiler sysroot, set `CGO_CFLAGS`
 and `CGO_LDFLAGS` to its include/library directories and `ZLIB_LICENSE` to its
 license file when running `sailfish/build-fwprep.sh`. The fast APFS reader is
 applied by upstream `tools/fwprep/with-apfs.sh` during the build.
+
+To launch a prepared model directly without the selection window:
+
+```sh
+harbour-guest-panel --device iPad14,1
+harbour-guest-panel --device iPhone14,7
+```
+
+`--firmware-dir DIR` overrides the selected model's default storage directory and
+locks the selector for that invocation. Use it with `--device MODEL` for iPad.
+`fwprep setup -device iPad14,1 -directory DIR -ikernel PATH` selects the same
+verified archive and upstream iPad firmware preparation profile. The default
+CLI setup model remains iPhone for compatibility. macOS is not offered yet.

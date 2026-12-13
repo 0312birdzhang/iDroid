@@ -309,3 +309,24 @@ their pending Shared pool and installation status, while retaining the evidence.
   TreatErrorsAsWarnings. This is not a clean lint result.
 - Extracted the RPM and verified all six core/native/guest loadable binary
   images match current build inputs.
+
+
+## iPadOS integration (2026-12-13)
+
+- Add Sailfish system selection for iPhone14,7 and iPad14,1, remembering the
+  selected model. Normal launcher entry opens selection even when iPhone is
+  already prepared; explicit `--device MODEL` can launch directly.
+- iPad mini 6 uses iPadOS 27.2.1 / 24B156, Apple's upstream Device.java URL,
+  11,076,975,641-byte archive and SHA-256 from the ipsw.me device API queried
+  on 2026-12-13. Full download/import verification remains mandatory.
+- Pass the selected device into the existing fwprep firmware map. Preserve the
+  iPhone CLI default. Add device markers to setup staging/published directories,
+  reject cross-device reuse, and retain legacy phone stages.
+- Separate iPad installation directory, per-install kernel scratch arena, GPU
+  working directory, and logs. Existing upstream registry/identity preparation
+  supplies iPad display size (1488x2266), model, and iOS boot behavior.
+- Validate fwprep/AEA tests, including profile rejection and stage isolation;
+  build arm64 fwprep and Sailfish UI in Ubuntu-22.04 / Sailfish SDK.
+- User explicitly deferred real-image boot tests. No iPad IPSW download, device
+  install, existing iPhone restart, or real-image boot was performed.
+- Package release: 0.6.0-3, mainline variant. macOS remains outside this change.

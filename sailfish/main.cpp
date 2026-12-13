@@ -9,12 +9,14 @@
 #include <QBackingStore>
 #include <QCommandLineParser>
 #include <QDebug>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QExposeEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QSettings>
 #include <QImage>
 #include <QJsonDocument>
 #include <QLockFile>
@@ -305,7 +307,15 @@ public:
         const QString registryError = runFwprep({QStringLiteral("registry"), QStringLiteral("-root"), root});
         if (!registryError.isEmpty()) qWarning("Could not update the iOS hardware registry: %s", qPrintable(registryError));
         syncGuestTimezone(root);
-        const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+        const QString sessionId = QString::fromLatin1(QCryptographicHash::hash(
+            directory.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+        const QDir cache(QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+            .filePath(QStringLiteral("systems/") + sessionId));
+        if (!QDir().mkpath(cache.absolutePath())) {
+            fail(localized("Could not create %1.", "无法创建 %1。").arg(cache.absolutePath()));
+            return;
+        }
+        // Keep kernel shared arenas distinct across prepared systems.
         scratch = cache.filePath(QStringLiteral("scratch"));
         if (!QDir().mkpath(scratch)) {
             fail(localized("Could not create %1.", "无法创建 %1。").arg(scratch));
@@ -846,8 +856,10 @@ int main(int argc, char* argv[]) {
     QCommandLineParser options;
     options.addHelpOption();
     const QCommandLineOption firmware(QStringLiteral("firmware-dir"), QStringLiteral("Directory for the IPSW and prepared iOS system."),
-                                      QStringLiteral("directory"), QDir::home().filePath(QStringLiteral("iDroid/iPhone14,7_27.2.1_24B156")));
+                                      QStringLiteral("directory"));
     options.addOption(firmware);
+    const QCommandLineOption device(QStringLiteral("device"), QStringLiteral("Firmware model: iPhone14,7 or iPad14,1."), QStringLiteral("model"));
+    options.addOption(device);
     const QCommandLineOption renderer(QStringLiteral("renderer"), QStringLiteral("Renderer: auto, gpu-copy, or cpu."),
                                       QStringLiteral("mode"), QStringLiteral("auto"));
     options.addOption(renderer);
@@ -857,19 +869,28 @@ int main(int argc, char* argv[]) {
         options.showHelp(EXIT_FAILURE);
     const auto rendererMode = mode == QStringLiteral("cpu") ? RenderMode::Cpu
         : mode == QStringLiteral("gpu-copy") ? RenderMode::GpuCopy : RenderMode::Auto;
-    const QString directory = QDir(options.value(firmware)).absolutePath();
+    const QString model = options.isSet(device) ? options.value(device)
+        : QSettings().value(QStringLiteral("firmware/device"), QStringLiteral("iPhone14,7")).toString();
+    if (model != QStringLiteral("iPhone14,7") && model != QStringLiteral("iPad14,1")) options.showHelp(EXIT_FAILURE);
+    FirmwareSetup setup(options.value(firmware), model == QStringLiteral("iPad14,1") ? 1 : 0);
     std::unique_ptr<PanelWindow> window;
     auto openPanel = [&] {
+        const QString directory = setup.firmwareDirectory();
         const QString installed = preparedDirectory(directory);
         if (installed.isEmpty()) return false;
+        QFile identity(QDir(installed).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
+        QString installedModel = QStringLiteral("iPhone14,7");
+        if (identity.open(QIODevice::ReadOnly)) {
+            for (const auto& line : identity.readAll().split('\n'))
+                if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
+        }
+        if (installedModel != setup.deviceModel()) return false;
         window.reset(new PanelWindow);
         window->showFullScreen();
         window->start(directory, installed, rendererMode);
         return true;
     };
-    if (openPanel()) return application.exec();
-
-    FirmwareSetup setup(directory);
+    if (options.isSet(device) && openPanel()) return application.exec();
     if (!setup.hostSupported()) qWarning().noquote() << setup.detail();
     // Silica's ApplicationWindow is a QQuickItem and needs a view to show it.
     QQuickView setupView;

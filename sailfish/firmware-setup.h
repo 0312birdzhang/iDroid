@@ -12,8 +12,8 @@ QString packagedFwprep();
 
 class FirmwareSetup : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QString title READ title CONSTANT)
-    Q_PROPERTY(QString description READ description CONSTANT)
+    Q_PROPERTY(QString title READ title NOTIFY changed)
+    Q_PROPERTY(QString description READ description NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString detail READ detail NOTIFY changed)
     Q_PROPERTY(QString action READ action NOTIFY changed)
@@ -24,8 +24,15 @@ class FirmwareSetup : public QObject {
     Q_PROPERTY(bool hostSupported READ hostSupported CONSTANT)
     Q_PROPERTY(bool actionEnabled READ actionEnabled NOTIFY changed)
 
+    Q_PROPERTY(int selectedDevice READ selectedDevice WRITE selectDevice NOTIFY changed)
+    Q_PROPERTY(bool canSelectDevice READ canSelectDevice CONSTANT)
 public:
-    explicit FirmwareSetup(const QString& directory);
+    int selectedDevice() const { return deviceIndex; }
+    bool canSelectDevice() const { return customDirectory.isEmpty(); }
+    void selectDevice(int index);
+    QString firmwareDirectory() const;
+    QString deviceModel() const;
+    explicit FirmwareSetup(const QString& directory, int device);
     ~FirmwareSetup() override;
 
     QString title() const;
@@ -57,6 +64,8 @@ private:
 
     QProcess process;
     QString directory;
+    QString customDirectory;
+    int deviceIndex = 0;
     const QString hostError;
     QString detailText;
     QString lastError;

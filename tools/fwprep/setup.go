@@ -27,7 +27,29 @@ var phoneArchive = archiveDownload{
 
 // Device.PHONE.storageNeeded allows 50 GB including its selected members.
 // Reserve the same room for preparation when using the complete IPSW.
-const setupReserve = 39_200_000_000
+type setupProfile struct {
+	archiveName string
+	archive     archiveDownload
+	reserve     int64
+}
+
+// URLs and sizes follow Device.java; full-archive SHA-256 from the ipsw.me
+// device API for build 24B156 (queried 2026-12-13).
+func profileForSetup(device string) (setupProfile, error) {
+	switch device {
+	case phoneDevice:
+		return setupProfile{setupArchiveName, phoneArchive, 39_200_000_000}, nil
+	case "iPad14,1":
+		return setupProfile{"iPad_Fall_2021_27.2.1_24B156_Restore.ipsw", archiveDownload{
+			url:    "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
+			size:   11076975641,
+			sha256: "451266b96bfc2d62d8940af3938be4de83dbb7252a27cf352bd5630e4a729bbf",
+		}, 39_200_000_000}, nil
+	default:
+		return setupProfile{}, fmt.Errorf("unsupported setup device: %s", device)
+	}
+}
+
 const setupMarker = "harbour-guest-panel setup 1\n"
 
 func setup(args []string) error {
@@ -35,9 +57,14 @@ func setup(args []string) error {
 	directory := fl.String("directory", "", "directory for the IPSW and prepared system")
 	ikernel := fl.String("ikernel", "", "path to ikernel")
 	ipsw := fl.String("ipsw", "", "use an existing, verified IPSW in place")
+	device := fl.String("device", phoneDevice, "firmware model: iPhone14,7 or iPad14,1")
 	fl.Parse(args)
+	profile, err := profileForSetup(*device)
+	if err != nil {
+		return err
+	}
 	if *directory == "" || *ikernel == "" || fl.NArg() != 0 {
-		return fmt.Errorf("usage: fwprep setup -directory DIR -ikernel PATH [-ipsw FILE]")
+		return fmt.Errorf("usage: fwprep setup -directory DIR -ikernel PATH [-device MODEL] [-ipsw FILE]")
 	}
 	dir, err := filepath.Abs(*directory)
 	if err != nil {
@@ -65,6 +92,9 @@ func setup(args []string) error {
 	ready := filepath.Join(dir, "system")
 	if _, err := os.Lstat(ready); err == nil {
 		if preparedSystem(ready) {
+			if err := checkSetupDevice(ready, *device); err != nil {
+				return err
+			}
 			step("done")
 			return nil
 		}
@@ -74,7 +104,7 @@ func setup(args []string) error {
 	}
 	step("checking")
 	stage := filepath.Join(dir, ".setup")
-	if err := openSetupStage(stage); err != nil {
+	if err := openSetupStageForDevice(stage, *device); err != nil {
 		return err
 	}
 	if !preparedSystem(stage) {
@@ -87,24 +117,24 @@ func setup(args []string) error {
 		}
 		downloadPath := ""
 		if *ipsw == "" {
-			downloadPath = filepath.Join(dir, setupArchiveName)
+			downloadPath = filepath.Join(dir, profile.archiveName)
 		}
-		if err := checkSetupSpace(dir, downloadPath); err != nil {
+		if err := checkSetupSpace(dir, downloadPath, profile); err != nil {
 			return err
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		var file *os.File
 		if *ipsw != "" {
-			file, err = phoneArchive.openLocal(ctx, *ipsw)
+			file, err = profile.archive.openLocal(ctx, *ipsw)
 		} else {
-			file, err = phoneArchive.obtain(ctx, newDownloadClient(), downloadPath)
+			file, err = profile.archive.obtain(ctx, newDownloadClient(), downloadPath)
 		}
 		stop()
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		if err := installFirmware(firmwares[phoneDevice], filepath.Join(stage, "firmware"),
+		if err := installFirmware(firmwares[*device], filepath.Join(stage, "firmware"),
 			filepath.Join(stage, "root"), kernel, file, true); err != nil {
 			return err
 		}
@@ -120,6 +150,45 @@ func setup(args []string) error {
 	}
 	step("ready")
 	return nil
+}
+
+// Older completed installations predate .device and belong to the phone.
+func checkSetupDevice(dir, device string) error {
+	b, err := os.ReadFile(filepath.Join(dir, ".device"))
+	if os.IsNotExist(err) && device == phoneDevice {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cannot identify prepared system: %w", err)
+	}
+	if string(b) != device+"\n" {
+		return fmt.Errorf("prepared system belongs to another device")
+	}
+	return nil
+}
+
+func openSetupStageForDevice(dir, device string) error {
+	if err := openSetupStage(dir); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, ".device")
+	if b, err := os.ReadFile(path); err == nil {
+		if string(b) != device+"\n" {
+			return fmt.Errorf("setup directory belongs to another device: %s", dir)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	// A legacy stage without a device marker belongs to the phone installer.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if device != phoneDevice && len(entries) != 1 {
+		return fmt.Errorf("unidentified setup directory: %s", dir)
+	}
+	return os.WriteFile(path, []byte(device+"\n"), 0600)
 }
 
 func openSetupStage(dir string) error {
@@ -153,12 +222,12 @@ func preparedSystem(dir string) bool {
 	return true
 }
 
-func checkSetupSpace(dir, downloadPath string) error {
+func checkSetupSpace(dir, downloadPath string, profile setupProfile) error {
 	var remaining int64
 	if downloadPath != "" {
-		remaining = phoneArchive.size
+		remaining = profile.archive.size
 		for _, path := range []string{downloadPath, downloadPath + ".part"} {
-			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() <= phoneArchive.size {
+			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() <= profile.archive.size {
 				remaining -= info.Size()
 				break
 			}
@@ -169,7 +238,7 @@ func checkSetupSpace(dir, downloadPath string) error {
 		return err
 	}
 	free := int64(storage.Bavail) * int64(storage.Bsize)
-	if needed := remaining + setupReserve; free < needed {
+	if needed := remaining + profile.reserve; free < needed {
 		return fmt.Errorf("Need %.1f GB free for setup (%.1f GB available).", float64(needed)/1e9, float64(free)/1e9)
 	}
 	return nil

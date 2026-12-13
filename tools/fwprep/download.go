@@ -149,7 +149,7 @@ func (a archiveDownload) fetch(ctx context.Context, client *http.Client, file *o
 	return nil
 }
 
-var errArchiveChecksum = fmt.Errorf("IPSW SHA-256 does not match iOS 27.2.1 (24B156)")
+var errArchiveChecksum = fmt.Errorf("IPSW SHA-256 does not match the selected firmware")
 
 func (a archiveDownload) verify(ctx context.Context, file *os.File) error {
 	info, err := file.Stat()
