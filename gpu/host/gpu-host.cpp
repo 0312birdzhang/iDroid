@@ -1295,16 +1295,20 @@ class Host {
     std::vector<uint8_t> reply;
     post(bytes_of(close), RGFX_EVT_COMPLETE, &reply);
     const uint32_t status = status_of(reply);
+    if (status != RGFX_STATUS_OK)
+      say("context %u: its close was answered %u", c.context, status);
+    // Once the device has answered, OpenContext and ResourceIds can reuse the slots
+    // and chunks even while the detached blocks are still waiting to be cleared.
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      rgfxIdChunksHand(id_owners_, RGFX_RESOURCE_ID_SMALL_CHUNKS, &c, nullptr);
+      rgfxContextSlotsGive(slots_, c.first_unit, c.units);
+      c.has_context = false;
+    }
     if (!blocks.empty()) {
       std::lock_guard<std::mutex> reclaim(blocks_lock_);
       for (const auto& [offset, bytes] : blocks) give_block(offset, bytes);
     }
-    if (status != RGFX_STATUS_OK)
-      say("context %u: its close was answered %u", c.context, status);
-    std::lock_guard<std::mutex> hold(lock_);
-    rgfxIdChunksHand(id_owners_, RGFX_RESOURCE_ID_SMALL_CHUNKS, &c, nullptr);
-    rgfxContextSlotsGive(slots_, c.first_unit, c.units);
-    c.has_context = false;
     VERBOSE("context %u closed (%zu queues, %zu blocks)", c.context, queues.size(), blocks.size());
   }
 
