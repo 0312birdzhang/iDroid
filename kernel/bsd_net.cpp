@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <poll.h>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -1225,6 +1226,15 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
 
 Sys connect_socket(int fd, Address& dst) {
   Sys result = host(connect(fd, dst.ptr(), dst.len));
+  // Give a fast IPv4 handshake time to establish its outgoing interface before
+  // Network.framework evaluates the socket. Keep a bounded asynchronous fallback.
+  if (result.err == d::EINPROGRESS_ && dst.storage.ss_family == AF_INET) {
+    pollfd waitfd{fd,POLLOUT,0};
+    if (poll(&waitfd,1,150)>0 && (waitfd.revents & (POLLERR|POLLHUP))==0) {
+      sockaddr_storage peer{}; socklen_t plen=sizeof peer;
+      if (!getpeername(fd,reinterpret_cast<sockaddr*>(&peer),&plen)) result=Sys::ok();
+    }
+  }
   if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
   else kevent::socket_ready(fd);
   return result;
@@ -1339,7 +1349,10 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       sockaddr_storage peer{};
       socklen_t size = sizeof peer;
       if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = kInterfaceIndex;
-      else if (errno != ENOTCONN) return Sys::fail(d::err(errno));
+      else if (errno == ENOTCONN) {
+        sockaddr_in local{}; socklen_t n=sizeof local;
+        if (!getsockname(fd,reinterpret_cast<sockaddr*>(&local),&n) && local.sin_family==AF_INET && local.sin_addr.s_addr) value=kInterfaceIndex;
+      } else return Sys::fail(d::err(errno));
     } else {
       if (getsockopt(fd, level, opt, &value, len) < 0) return Sys::fail(d::err(errno));
       if (value) value = d::err(value);
@@ -2061,16 +2074,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Let its TCP candidate win before it starts migrating.
-      if (!e && dst.storage.ss_family == AF_INET &&
-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
-      }
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         bool done = false;
