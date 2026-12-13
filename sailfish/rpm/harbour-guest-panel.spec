@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.6.0
-Release:    3
+Release:    4
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -110,6 +110,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Sun Dec 13 2026 BirdZhang <0312birdzhang@gmail.com> - 0.6.0-4
+- Add a draggable floating Home button to return to the iOS SpringBoard.
+
 * Sun Dec 13 2026 BirdZhang <0312birdzhang@gmail.com> - 0.6.0-3
 - Add separate iPadOS setup, selection, and session storage.
 

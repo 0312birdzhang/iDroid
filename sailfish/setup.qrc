@@ -2,5 +2,6 @@
 <RCC>
   <qresource prefix="/setup">
     <file>Setup.qml</file>
+    <file>HomeOverlay.qml</file>
   </qresource>
 </RCC>

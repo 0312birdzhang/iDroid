@@ -4,6 +4,7 @@
 #include "direct-display.h"
 #include "firmware-setup.h"
 #include "host-hardware.h"
+#include "home-overlay.h"
 #include "location-link.h"
 
 #include <QBackingStore>
@@ -208,9 +209,16 @@ void syncGuestTimezone(const QString& root) {
 
 class PanelWindow : public QWindow {
 public:
-    PanelWindow() : backingStore(this), direct(this) {
+    PanelWindow() : homeOverlay(this), backingStore(this), direct(this) {
         setTitle(QGuiApplication::applicationDisplayName());
         setSurfaceType(QSurface::RasterSurface);
+        connect(&homeOverlay, &HomeOverlay::homeRequested, this, [this] {
+            if (socket.state() != QAbstractSocket::ConnectedState) return;
+            releaseContacts();
+            // Same consumer-page Home press/release as Android PanelLink.USAGE_HOME.
+            packet({keyMagic, 0x0c, 0x40, 1, 0});
+            packet({keyMagic, 0x0c, 0x40, 0, 0});
+        });
         if (collectStats) statsClock.start();
         socket.setReadBufferSize(1024 * 1024);
         connect(&socket, &QTcpSocket::readyRead, this, &PanelWindow::receive);
@@ -283,6 +291,7 @@ public:
     }
 
     void start(const QString& directory, const QString& installed, RenderMode mode) {
+        homeOverlay.setEnabled(true);
         const QDir firmwareDir(installed);
         firmware = firmwareDir.absolutePath();
         root = firmwareDir.filePath(QStringLiteral("root"));
@@ -616,6 +625,7 @@ private:
     }
 
     void fail(const QString& message) {
+        homeOverlay.setEnabled(false);
         renderer = Renderer::Stopped;
         hardware.stop();
         location.close();
@@ -794,6 +804,7 @@ private:
         }
     }
 
+    HomeOverlay homeOverlay;
     QBackingStore backingStore;
     QTcpSocket socket;
     std::unique_ptr<QLockFile> sessionLock;
