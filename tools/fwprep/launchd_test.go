@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -115,10 +116,15 @@ func TestDNSJob(t *testing.T) {
 }
 
 // `fwprep job` restores previously pruned jobs and extensions without a firmware install.
-// v7 predates eager chronod, v10 still disabled photoanalysisd, and v11 siriactionsd and linkd.
+// v7 predates eager chronod, v10 still disabled photoanalysisd, v11 siriactionsd and linkd,
+// and v12 intelligentroutingd and generativeexperiencesd.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", ""} {
-		repruneOldRoot(t, stamp)
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", ""} {
+		name := strings.TrimSpace(stamp)
+		if name == "" {
+			name = "unstamped"
+		}
+		t.Run(name, func(t *testing.T) { repruneOldRoot(t, stamp) })
 	}
 }
 
@@ -156,19 +162,27 @@ func repruneOldRoot(t *testing.T, stamp string) {
 		}
 	}
 	const chronodKey = "/System/Library/LaunchDaemons/com.apple.chronod.plist"
-	const photoKey = "/System/Library/LaunchDaemons/com.apple.photoanalysisd.plist"
-	photoServices := map[string]any{"com.example.photos": true}
+	onDemand := []string{
+		"com.apple.photoanalysisd", "com.apple.siriactionsd", "com.apple.linkd",
+		"com.apple.intelligentroutingd", "com.apple.generativeexperiencesd",
+	}
+	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
+	original := map[string]any{
+		chronodKey: map[string]any{
+			"Label": "com.apple.chronod", "RunAtLoad": true,
+			"MachServices": map[string]any{"com.apple.chronoservices": true}},
+	}
+	overrides := map[string]any{"com.apple.chronod": true, "com.example.kept": true}
+	for _, label := range onDemand {
+		original[jobKey(label)] = map[string]any{
+			"Label": label, "MachServices": map[string]any{label + ".example": true},
+			"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}}
+		overrides[label] = true
+	}
 	const poster = "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex"
 	cache := filepath.Join(xpc, "launchd.plist")
 	if err := writePlist(cache+".orig", map[string]any{
-		"LaunchDaemons": map[string]any{
-			chronodKey: map[string]any{
-				"Label": "com.apple.chronod", "RunAtLoad": true,
-				"MachServices": map[string]any{"com.apple.chronoservices": true}},
-			photoKey: map[string]any{
-				"Label": "com.apple.photoanalysisd", "MachServices": photoServices,
-				"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}},
-		},
+		"LaunchDaemons": original,
 		"AppExtensions": map[string]any{poster: map[string]any{}},
 	}); err != nil {
 		t.Fatal(err)
@@ -182,9 +196,7 @@ func repruneOldRoot(t *testing.T, stamp string) {
 			t.Fatal(err)
 		}
 	}
-	if err := writePlist(filepath.Join(db, "disabled.plist"), map[string]any{
-		"com.apple.chronod": true, "com.apple.photoanalysisd": true,
-	}); err != nil {
+	if err := writePlist(filepath.Join(db, "disabled.plist"), overrides); err != nil {
 		t.Fatal(err)
 	}
 	if err := jobCmd([]string{"-root", root}); err != nil {
@@ -200,8 +212,11 @@ func repruneOldRoot(t *testing.T, stamp string) {
 	if !ok || job["RunAtLoad"] != true || job["MachServices"] == nil {
 		t.Errorf("chronod job = %#v, want its RunAtLoad kept and its Mach service", job)
 	}
-	if !reflect.DeepEqual(jobs[photoKey], map[string]any{"Label": "com.apple.photoanalysisd", "MachServices": photoServices}) {
-		t.Errorf("photoanalysisd job = %#v, want its Mach services only on demand", jobs[photoKey])
+	for _, label := range onDemand {
+		want := map[string]any{"Label": label, "MachServices": map[string]any{label + ".example": true}}
+		if got := jobs[jobKey(label)]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s job = %#v, want its Mach services only on demand", label, got)
+		}
 	}
 	if jobs[installerJobKey] == nil {
 		t.Error("installer job missing")
@@ -217,8 +232,13 @@ func repruneOldRoot(t *testing.T, stamp string) {
 	if _, ok := disabled["com.apple.chronod"]; ok {
 		t.Error("chronod still in disabled.plist")
 	}
-	if _, ok := disabled["com.apple.photoanalysisd"]; ok {
-		t.Error("photoanalysisd still in disabled.plist")
+	for _, label := range onDemand {
+		if _, ok := disabled[label]; ok {
+			t.Errorf("%s still in disabled.plist", label)
+		}
+	}
+	if disabled["com.example.kept"] != true {
+		t.Error("unrelated disabled override was lost")
 	}
 	if b, _ := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); string(b) != launchdPruneVersion {
 		t.Errorf("stamp = %q", b)
