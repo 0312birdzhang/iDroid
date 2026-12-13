@@ -1,6 +1,6 @@
 # 无线 CarPlay 的连接路径与验收
 
-目标是让 iDroid 作为手机端，连接支持无线 CarPlay 的车机。**尚未用车机实测，也未验证完整 CarPlay 会话。** 已使用 Windows 上的 WinPlay 测试现有局域网模式。AirPods 的连接结果不能证明车机能够配对或投屏。
+目标是让 iDroid 作为手机端，连接支持无线 CarPlay 的车机。已在 Windows 的 WinPlay 现有局域网模式下验证无线投屏和触控。实体车机、音频和持续 60 fps 仍需单独验证。AirPods 的连接结果不能证明车机能够配对或投屏。
 
 按 Apple [开发无线 CarPlay 系统](https://developer.apple.com/videos/play/wwdc2017/717/) 描述的首次蓝牙配对流程，车机先通过蓝牙发现和 iAP2 完成协商。用户确认后，手机获得车机提供的热点信息并加入 Wi-Fi。Bonjour 发现完成后，由车机发起 CarPlay 会话。音视频及后续 iAP2 通信走 Wi-Fi。车机还需要提供定位信息。
 
@@ -13,6 +13,12 @@
 ~~~powershell
 ./scripts/Start-BluetoothDev.ps1 -Serial <ADB设备号> -Wifi -IncomingIap
 ~~~
+
+### 旧数据卷升级排查
+
+若升级后 Android 已启动无线服务，但没有出现 `radio-events` 和 `iap-accept`，先检查虚拟控制器配置和客体文件权限。本次实测中，钥匙串及蓝牙数据库的旧 SQLite `-shm` 文件归属 root，模式为 0600，服务进程检查读写权限时收到 EACCES。信任服务、功耗及后台处理服务也出现了同类错误。
+
+仅在确认上述错误后，停止该实例的所有数据库使用者，备份数据库及其附属文件，再将受影响的 `-shm` 文件移出原目录。保留原数据库和 `-wal`，让 SQLite 在下次启动时重建共享内存。复查新文件的客体属主和蓝牙监听，随后在 WinPlay 中确认实际画面及输入响应。不要在运行时移动这些文件或全局放宽权限。
 
 ### WinPlay 1.3.2
 
