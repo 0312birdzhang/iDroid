@@ -648,7 +648,6 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 		{"private/var/db", 0o755},
 		{"private/var/db/.AppleSetupDone", 0o644},
 		{"Library/Preferences/com.apple.windowserver.plist", 0o644},
-		{"Library/Application Support/iDroid/desktop-init.rb", 0o755},
 		{"private/var/db/dslocal/nodes/Default/users/darwin.plist", 0o600},
 	} {
 		st, err := os.Stat(filepath.Join(root, check.rel))
@@ -694,11 +693,15 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 	if other := readAgent("com.apple.someother.plist"); other["RunAtLoad"] != nil || other["KeepAlive"] != nil || other["LaunchEvents"] != nil {
 		t.Errorf("non-core agent was not stripped to on-demand: %#v", other)
 	}
-	if desktop := readAgent("dev.idroid.macos.desktop.plist"); desktop["KeepAlive"] == nil {
-		t.Errorf("desktop backdrop agent missing KeepAlive in /System/Library/LaunchAgents: %#v", desktop)
-	}
-	if _, err := os.Stat(filepath.Join(root, "Library/LaunchAgents/dev.idroid.macos.desktop.plist")); err == nil {
-		t.Error("desktop backdrop agent should not remain in /Library/LaunchAgents")
+	for _, retired := range []string{
+		"System/Library/LaunchAgents/dev.idroid.macos.desktop.plist",
+		"Library/LaunchAgents/dev.idroid.macos.desktop.plist",
+		"Library/Application Support/iDroid/desktop-init.rb",
+		"Library/Application Support/iDroid/wallpaper.jpg",
+	} {
+		if _, err := os.Stat(filepath.Join(root, retired)); err == nil {
+			t.Errorf("retired desktop backdrop artifact still created: %s", retired)
+		}
 	}
 	rawCache, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/launchd.plist"))
 	if err != nil {
@@ -709,8 +712,8 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 		t.Fatalf("unmarshal launchd.plist: %v", err)
 	}
 	lds, _ := cacheDoc["LaunchDaemons"].(map[string]any)
-	if lds["/System/Library/LaunchAgents/dev.idroid.macos.desktop.plist"] == nil {
-		t.Error("desktop backdrop agent not registered in launchd.plist")
+	if lds["/System/Library/LaunchAgents/dev.idroid.macos.desktop.plist"] != nil {
+		t.Error("retired desktop backdrop agent should not be registered in launchd.plist")
 	}
 	if lds["/System/Library/LaunchAgents/com.apple.Siri.plist"] != nil {
 		t.Error("disabled agent Siri was not removed from launchd.plist")
@@ -767,8 +770,8 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 
 // TestRefreshMacLaunchdPrunesOnce verifies that `fwprep job` re-prunes an older macOS root
 // from its .orig backup under Android's umask 0077, strips newly disabled daemons/agents
-// (including daemon-side PowerUIAgent, airportd, replayd, and axassetsd), preserves the
-// desktop backdrop agent, stamps .launchd.pruned, and skips subsequent runs once current.
+// (including daemon-side PowerUIAgent, airportd, replayd, and axassetsd), removes legacy
+// desktop backdrop helper files and jobs, stamps .launchd.pruned, and skips subsequent runs once current.
 func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 	root := t.TempDir()
 	for _, rel := range []string{
@@ -776,6 +779,7 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 		"System/Library/xpc",
 		"System/Library/LaunchDaemons",
 		"System/Library/LaunchAgents",
+		"Library/LaunchAgents",
 		"Library/Application Support/iDroid",
 	} {
 		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
@@ -790,6 +794,12 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "Library/Application Support/iDroid/desktop-init.rb"), []byte("#!/usr/bin/ruby\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Library/Application Support/iDroid/wallpaper.jpg"), []byte("legacy-jpg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Library/LaunchAgents/dev.idroid.macos.desktop.plist"), []byte("<plist/>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -813,6 +823,9 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 			"/System/Library/LaunchAgents/com.apple.accessibility.axassetsd.plist": map[string]any{
 				"Label": "com.apple.accessibility.axassetsd", "MachServices": map[string]any{"com.apple.axassetsd": true},
 			},
+			"/System/Library/LaunchAgents/dev.idroid.macos.desktop.plist": map[string]any{
+				"Label": "dev.idroid.macos.desktop", "KeepAlive": true,
+			},
 		},
 	}
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
@@ -823,6 +836,7 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 		"com.apple.Finder.plist":                  {"Label": "com.apple.Finder", "RunAtLoad": true},
 		"com.apple.replayd.plist":                 {"Label": "com.apple.replayd"},
 		"com.apple.accessibility.axassetsd.plist": {"Label": "com.apple.accessibility.axassetsd"},
+		"dev.idroid.macos.desktop.plist":          {"Label": "dev.idroid.macos.desktop", "KeepAlive": true},
 	} {
 		b, err := plist.Marshal(job, plist.XMLFormat)
 		if err != nil {
@@ -868,6 +882,7 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 		"/System/Library/LaunchDaemons/com.apple.PowerUIAgent.plist",
 		"/System/Library/LaunchAgents/com.apple.replayd.plist",
 		"/System/Library/LaunchAgents/com.apple.accessibility.axassetsd.plist",
+		"/System/Library/LaunchAgents/dev.idroid.macos.desktop.plist",
 	} {
 		if lds[removed] != nil {
 			t.Errorf("expected %s pruned from launchd.plist", removed)
@@ -879,11 +894,17 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 	if lds["/System/Library/LaunchAgents/com.apple.Finder.plist"] == nil {
 		t.Error("Finder was unexpectedly removed")
 	}
-	if _, err := os.Stat(filepath.Join(root, "System/Library/LaunchAgents/dev.idroid.macos.desktop.plist")); err != nil {
-		t.Errorf("desktop backdrop agent missing after refresh: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "System/Library/LaunchAgents/com.apple.replayd.plist")); err == nil {
-		t.Error("replayd plist still present in LaunchAgents")
+	for _, removed := range []string{
+		"System/Library/LaunchAgents/dev.idroid.macos.desktop.plist",
+		"Library/LaunchAgents/dev.idroid.macos.desktop.plist",
+		"Library/Application Support/iDroid/desktop-init.rb",
+		"Library/Application Support/iDroid/wallpaper.jpg",
+		"Library/Application Support/iDroid",
+		"System/Library/LaunchAgents/com.apple.replayd.plist",
+	} {
+		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {
+			t.Errorf("expected %s removed after refresh (err=%v)", removed, err)
+		}
 	}
 
 	// Second run with matching stamp must be a no-op (overwrite launchd.plist with sentinel and ensure untouched).
