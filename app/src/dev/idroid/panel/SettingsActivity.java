@@ -167,6 +167,26 @@ public final class SettingsActivity extends Activity {
             AccessorySession.requestHotspot(this);
     }
 
+    private static final java.util.concurrent.atomic.AtomicBoolean closing =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private void closePanel() {
+        if (!closing.compareAndSet(false, true)) return;
+        android.app.ActivityManager manager = getSystemService(android.app.ActivityManager.class);
+        new Thread(() -> {
+            Kernel.exitPanel();
+            runOnUiThread(() -> {
+                // Settings and the display have separate tasks. Remove both before
+                // ending the radio threads and releasing network resources.
+                for (android.app.ActivityManager.AppTask task : manager.getAppTasks()) {
+                    try { task.finishAndRemoveTask(); }
+                    catch (IllegalArgumentException gone) { /* already removed */ }
+                }
+                android.os.Process.killProcess(android.os.Process.myPid());
+            });
+        }, "panel-exit").start();
+    }
+
     private void main() {
         title.setText(R.string.settings_title);
         LinearLayout g = group(null);
@@ -186,6 +206,7 @@ public final class SettingsActivity extends Activity {
                                 | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
             });
         }
+        row(g, getString(R.string.close_idroid), null, v -> closePanel());
         updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
         if (checking) updateDetail.setText(R.string.update_checking);
         g = group(getString(R.string.settings_device));

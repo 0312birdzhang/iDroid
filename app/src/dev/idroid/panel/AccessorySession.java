@@ -25,7 +25,6 @@ final class AccessorySession implements AccessoryNetwork.Listener, AccessoryDisc
     private final AccessoryNetwork lease;
     private final AccessoryDiscovery discovery;
     private final File home;
-    private final int panelUid;
     private final Map<String, Endpoint> candidates = new LinkedHashMap<>();
     private String status = "正在检查车机网络…";
     private Network network;
@@ -40,8 +39,7 @@ final class AccessorySession implements AccessoryNetwork.Listener, AccessoryDisc
         Endpoint(InetAddress address, int port) { this.address = address; this.port = port; }
     }
 
-    private AccessorySession(Context context, int panelUid) {
-        this.panelUid = panelUid;
+    private AccessorySession(Context context) {
         home = context.getFilesDir();
         lease = new AccessoryNetwork(context, this);
         discovery = new AccessoryDiscovery(context, this);
@@ -80,15 +78,9 @@ final class AccessorySession implements AccessoryNetwork.Listener, AccessoryDisc
 
     private static AccessorySession begin(Activity activity) {
         if (current != null) return null;
-        try {
-            int uid = activity.getPackageManager().getApplicationInfo("dev.idroid.panel", 0).uid;
-            current = new AccessorySession(activity.getApplicationContext(), uid);
-            current.inspect(activity);
-            return current;
-        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
-            android.widget.Toast.makeText(activity, "未找到 iDroid 主应用", android.widget.Toast.LENGTH_LONG).show();
-            return null;
-        }
+        current = new AccessorySession(activity.getApplicationContext());
+        current.inspect(activity);
+        return current;
     }
 
     static void requestHotspot(Activity activity) {
@@ -171,12 +163,7 @@ final class AccessorySession implements AccessoryNetwork.Listener, AccessoryDisc
         release = () -> worker.execute(() -> { if (cleanup[0] != null) cleanup[0].run(); });
         worker.execute(() -> {
             try {
-                int index = AccessoryRoute.checkedIndex(link, endpoint.address, endpoint.port);
-                if (panelUid == android.os.Process.myUid()) {
-                    cleanup[0] = new AccessoryRoute(home, network, link, endpoint.address, endpoint.port)::close;
-                } else {
-                    cleanup[0] = new AccessoryRelay(home, network, index, endpoint.address, endpoint.port)::close;
-                }
+                cleanup[0] = new AccessoryRoute(home, network, link, endpoint.address, endpoint.port)::close;
                 main.post(() -> {
                     if (current == this && name.equals(selected) && candidates.get(name) == endpoint)
                         update("已为 " + name + " 设置网络路径");

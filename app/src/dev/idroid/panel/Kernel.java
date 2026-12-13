@@ -65,8 +65,19 @@ final class Kernel {
         return new File(home(c), "root/sbin/launchd").exists();
     }
 
+    private static boolean exiting;
+
+    static synchronized void exitPanel() {
+        exiting = true;
+        synchronized (bootLock) { ++generation; }
+        shutdown();
+        // Catch children forked during the first /proc snapshot.
+        killAll();
+    }
+
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
+        if (exiting) return State.FAILED;
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) return State.RUNNING;
         ExitReport.finish();

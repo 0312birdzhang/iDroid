@@ -1,13 +1,12 @@
-# iDroid 虚拟 Wi-Fi 开发版
+# iDroid 虚拟 Wi-Fi
 
 ## 当前手机
 
-本包依赖已部署的 iDroid 主应用、开发目录以及该手机上配对的服务密钥。包中不含固件及密钥。不要卸载主应用或覆盖其签名。
+主应用通过 BluetoothLink 初始化 WlanLink。
 
-1. 在 Android 打开「iDroid 车机 Wi-Fi」→「iOS Wi-Fi 扫描权限」，按需允许使用期间的精确位置并开启系统定位。附近设备权限单独管理。没有授权时仍可读取电源状态，网络名称可能为空。
-2. 在已配置的电脑上运行 `./Start-BluetoothDev.ps1 -Serial <设备号> -Wifi`。指定已有虚拟屏可追加 `-DisplayId <编号>`。脚本会重启 iDroid。普通主应用冷启动使用其随包内核。
+1. 打开 iDroid 设置中的「iOS Wi-Fi 扫描权限」，按需允许精确位置并开启系统定位。
+2. 让 Android 连接目标网络，在 iDroid 中启动手机。
 3. 查看 iOS 设置 → Wi-Fi，再到通用 → CarPlay 车载。若首次提示 Wi-Fi 已关闭，可在该页选择「打开 Wi-Fi」。搜索页仅证明入口可用。车机验证见 [carplay.md](carplay.md)。
-4. 省略 `-Wifi` 可切回开发版以太网。加 `-RestoreOriginal` 恢复原应用启动方式。
 
 ## 数据流和边界
 
@@ -15,11 +14,9 @@
 
 wifid 在两个 PF_SYSTEM 事件套接字安装 1/6/1 过滤器。返回带 en0 和 M_SCAN_DONE 的事件后，守护进程发出 GET11，单条缓冲区 2280 字节。GET103 匹配已关联的 SSID 和 BSSID。GET390 枚举缓存，部分查询结束时 CoreWiFi 仍报告 EINVAL。兼容范围仅按本机固件验证。
 
-Android 曾在服务显示为前台时暂停更新。快照到期后 Wi-Fi 可能显示关闭。重新打开配套蓝牙服务并返回 Wi-Fi 页可恢复。系统回收后的服务重建使用 START_STICKY，无法保证冻结期间持续更新。一次调试冷启动中 launchd 因 asl fd already initialized 退出，重试恢复。
+BluetoothLink 设置 IDROID_WIFI=1。ikernel 注册 wlan、AppleWLANDriver 和 IO80211Interface。wifid 通过 en0 查询无线电、链路、信道和扫描缓存。Android 保持对物理网卡的控制。普通网络使用现有 Android 网络路径，车机端点使用独立路由选择。
 
-开发启动脚本设置 IDROID_WIFI=1。ikernel 注册 wlan、AppleWLANDriver 和 IO80211Interface。wifid 通过 en0 查询无线电、链路、信道和扫描缓存。Android 保持对物理网卡的控制。普通网络使用现有 Android 网络路径，车机端点使用独立路由选择。
-
-配套服务使用带随机挑战和双方认证的 WRQ3 消息。首条 64 字节 WIF1 为链路状态，后跟至多 32 条已授权系统缓存记录和等量 64 字节 RSN 槽。传入的安全信息去除 PMKID，过长或无效时留空。每个 32 字节块都参与链式 HMAC。桥接程序在应用私有目录原子更新 wlan-state，读取端拒绝超过 18 秒的文件。服务退出或下次启动时清理缓存。此处不存热点密码。
+WlanLink 将 WIF1 链路状态、扫描记录和 RSN 信息写入应用私有目录，使用临时文件原子替换 wlan-state。此处不存热点密码。
 
 附近热点采用 90 秒内的结果。仍与 WifiInfo 双重匹配的当前网络可使用旧信标的安全信息和实时信号。缓存不足时通过已认证的 SCN1 请求限频刷新。系统限频、后台冻结和定位设置可能影响结果。原生主动选择新网络、修改宿主无线电状态、iAP2 自动入网及无线投屏仍未打通。
 

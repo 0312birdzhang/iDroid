@@ -155,7 +155,7 @@ final class Radio extends BroadcastReceiver implements BluetoothScan.Listener {
   // the physical link. Authentication is only requested by HCI Authentication
   // Requested; Android owns user confirmation and the link key.
   private IncomingIap incoming;
-  // Shared by the panel and the development BleService. Allow Wi-Fi mDNS
+  // Allow Wi-Fi mDNS
   // only for the opted-in incoming iAP session, never for idle listening.
   private WifiManager.MulticastLock multicast;
   private void acquireMulticast() {
@@ -206,22 +206,9 @@ final class Radio extends BroadcastReceiver implements BluetoothScan.Listener {
         if (iapPeer != null || (address != null && (!up || !peer.equals(classic)))) return false;
         iapPeer = peer;
         early.reset();
-        if (up) {
-          discoverPhone();
-          return true;
-        }
-        byte[] request = {4,4,10,0,0,0,0,0,0,0,0,0,1};
-        String[] parts = peer.getAddress().split(":");
-        for (int i=0;i<6;i++) request[3+i]=(byte)Integer.parseInt(parts[5-i],16);
-        BluetoothClass cls = peer.getBluetoothClass();
-        int device = cls == null ? 0 : cls.getDeviceClass();
-        request[9]=(byte)device;
-        request[10]=(byte)(device>>8);
-        pendingAddress=Arrays.copyOfRange(request,3,9);
-        if (events.offer(request)) return true;
-        pendingAddress=null;
-        iapPeer=null;
-        return false;
+        acquireMulticast();
+        beginIncoming(peer);
+        return true;
       }
       public void onData(byte[] bytes) {
         if (incomingMux != null) incomingMux.data(bytes);
@@ -258,15 +245,33 @@ final class Radio extends BroadcastReceiver implements BluetoothScan.Listener {
     inboundAcl=true;
     openClassic(peer);
     if (classic!=null && !up) connectedClassic();
-    if (up && iapPeer!=null) discoverPhone();
+    if (up && iapPeer!=null) startPhoneDiscovery();
   }
 
-  private void discoverPhone() {
+  private void beginIncoming(BluetoothDevice peer) {
+    if (iapPeer != peer || incoming == null) return;
+    if (up) {
+      startPhoneDiscovery();
+      return;
+    }
+    byte[] request = {4,4,10,0,0,0,0,0,0,0,0,0,1};
+    String[] parts = peer.getAddress().split(":");
+    for (int i=0;i<6;i++) request[3+i]=(byte)Integer.parseInt(parts[5-i],16);
+    BluetoothClass cls = peer.getBluetoothClass();
+    int device = cls == null ? 0 : cls.getDeviceClass();
+    request[9]=(byte)device;
+    request[10]=(byte)(device>>8);
+    pendingAddress=Arrays.copyOfRange(request,3,9);
+    if (events.offer(request)) return;
+    pendingAddress=null;
+    incoming.disconnect();
+  }
+
+  private void startPhoneDiscovery() {
     main.postDelayed(iapTimeout, 8000);
     discovery=new IapSdp(events, channel -> {
       android.util.Log.i("iDroidBLE","Incoming SDP channel="+channel);
       if(channel==0){incoming.disconnect();return;}
-      acquireMulticast();
       incomingMux=new IncomingRfcomm(channel,events,bytes -> incoming.write(bytes), incoming::disconnect);
       incomingMux.start();
       if(early.size()!=0 && incomingMux!=null) incomingMux.data(early.toByteArray());

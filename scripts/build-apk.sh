@@ -39,7 +39,6 @@ if [ "${IDROID_WINPLAY_VARIANT:-0}" = 1 ]; then
     -e "s/dev\.idroid\.panel\.settings/$package.settings/g" \
     -e "s/dev\.idroid\.panel\.logs/$package.logs/g" "$appdir/AndroidManifest.xml"
   sed -i "s/dev\.idroid\.panel\.logs/$package.logs/g" "$java/LogProvider.java"
-  sed -i 's/"dev.idroid.panel"/"dev.idroid.winplay"/g' "$java/AccessorySession.java"
   sed -i 's/PORT = 27042;/PORT = 27082;/' "$java/PanelLink.java"
   sed -i 's/override == null && port != PanelLink.PORT/override == null/' "$java/Kernel.java"
   sed -i 's/targetPackage="dev.idroid.panel"/targetPackage="dev.idroid.winplay"/g' "$appdir/res/xml/shortcuts.xml"

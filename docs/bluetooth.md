@@ -7,14 +7,11 @@
 | 启动方式 | 无线电来源 | 验证情况 |
 | --- | --- | --- |
 | 新版主应用传入 `--android-bluetooth` | 同一应用内的 BluetoothLink，双方校验 UID，Android 12 及以上需要附近设备权限 | Java、DEX 和内核编译通过，未在原签名应用上安装 |
-| 宿主设置 `IDROID_BT_CONTROLLER=android` | 已配套安装的 Android 服务，双向认证 | 手机实测发现、连接、服务和特征查询、读取 |
 | 宿主设置 `IDROID_BT_CONTROLLER=BCM4387C2` | 合成数据 | 仅用于下方发现测试 |
-
-兼容启动需要已配好的手机、相同安装密钥和开发版内核。当前手机停止整个 iDroid 后，原 APK 自行启动会使用自带内核。要重新进入开发版，运行 `scripts/Start-BluetoothDev.ps1 -Serial <ADB设备号>`。脚本会中断当前 iDroid，复用现有数据和 GPU。手机上的 `files/dev/bt/start.sh` 对应 `scripts/boot-bluetooth-dev.sh`，按该机现有 GPU、120 Hz 和 files/panel.port 指定的面板端口配置。已有隔离虚拟屏时加 -DisplayId <屏幕编号>，脚本仅向该屏启动界面。蓝牙和音频仍与 Android 共用。其他设备不能直接套用。恢复原版时在同一条命令末尾添加 `-RestoreOriginal`。单独强停主应用可能留下独立运行的开发内核和 GPU 进程。
 
 ## 原生设置排查
 
-在已部署配套开发脚本和内核的手机上，开发启动脚本的 `-TraceBluetooth` 选项会记录蓝牙命令和事件。默认关闭。检查一次打开设置页面前后的增量，避免把开机时的后台 BLE 扫描误算成这次查询。
+在主应用中授权附近设备后，检查打开设置页面前后的蓝牙日志增量。
 
 | 日志 | 能确认的阶段 |
 | --- | --- |
@@ -70,7 +67,7 @@ AirPods Pro 已是 Android 的活动 A2DP 输出时，在 iOS 设置点选耳机
 
 ## 独立 USB 控制器
 
-开发脚本的 `-UsbBluetooth` 使用配套服务的 `IDROID_BT_CONTROLLER=usb` 路径。自行编译的主应用使用 `--usb-bluetooth`。要求 Android USB Host、单独授权的标准蓝牙 USB 适配器和可认领的接口。不会强制解绑正在使用的驱动。H4 指令、事件、ACL 由原生 bluetoothd 与独立控制器交换。芯片厂商初始化命令在本地处理。语音通道采用独立文件描述符和 usbfs 等时传输，限一条同步连接，未支持 LE ISO。未连接专用适配器，未验证实际 USB 启动、配对、音频和通话。
+自行编译的主应用使用 `--usb-bluetooth`。要求 Android USB Host、单独授权的标准蓝牙 USB 适配器和可认领的接口。不会强制解绑正在使用的驱动。H4 指令、事件、ACL 由原生 bluetoothd 与独立控制器交换。芯片厂商初始化命令在本地处理。语音通道采用独立文件描述符和 usbfs 等时传输，限一条同步连接，未支持 LE ISO。未连接专用适配器，未验证实际 USB 启动、配对、音频和通话。
 
 ```sh
 javac --release 8 -d build/bt-tests app/src/dev/idroid/panel/HciTransport.java tests/android/HciTransportTest.java

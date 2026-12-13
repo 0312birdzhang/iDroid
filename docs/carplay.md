@@ -8,11 +8,7 @@
 
 2026-12-13 手机虚拟屏验证。使用开发内核的 `-Wifi` 参数后，原生 wifid 绑定 en0。授权后原生设置显示当前连接和附近热点，通用 → CarPlay 车载进入搜索页。冷启动时如果网络状态还未到达，仍可能提示 Wi-Fi 已关闭。尚未验证车机连接。详见 [虚拟网卡](wifi.md)。
 
-手机彻底关闭开发版后，在项目目录运行以下命令。脚本会重启 iDroid，使用已配置的主应用、配套服务和开发内核。已有虚拟屏时可追加 -DisplayId 和屏幕编号。恢复原版可追加 -RestoreOriginal。
-
-~~~powershell
-./scripts/Start-BluetoothDev.ps1 -Serial <ADB设备号> -Wifi -IncomingIap
-~~~
+在 Android 中连接车机热点或双方共用的局域网，再启动 iDroid。网络切换由手机系统管理。
 
 ### 旧数据卷升级排查
 
@@ -28,11 +24,7 @@
 
 若无法使用原版签名，可在构建好内核、fwprep、GPU 和来宾组件后运行 `IDROID_WINPLAY_VARIANT=1 scripts/build-apk.sh`。生成的 iDroid WinPlay 使用独立包名 `dev.idroid.winplay`、显示套接字和面板端口。两份应用的数据互相独立，新装的应用需单独准备固件。
 
-已配好开发密钥的手机可以加 `-IncomingIap` 启用 Android 安全 RFCOMM 监听。仅允许已绑定的设备，一次一个连接。省略参数可关闭。启动脚本需与手机上的 start.sh、配套 APK 和内核一同更新。独立开发包里的 PowerShell 脚本在包根目录。
-
 WinPlay 主动连接手机。开发内核把连接请求交给 bluetoothd，收到允许后通过 SDP 查询 iOS 的 Wireless iAP 通道并建立 RFCOMM DLC。链路传输真实字节，配件认证仍由通信双方处理。仅记录收发计数和状态。
-
-启动开发版用 `./scripts/Start-BluetoothDev.ps1 -DisplayId <虚拟屏编号> -WinPlay`。该选项启用来连和 Wi-Fi，按 Android 设备名匹配 WinPlay 已配对的手机，使 iOS 与 Windows 看到相同的控制器地址。需要 fwprep v13 保留按需启动的 rapportd，以及带 0021 补丁的 reims-graphics。旧版驱动的本机验证使用附加的 idroid-event-queue.dylib 提供事件队列，单独更新内核不能替代这一修改。
 
 独立 APK 在小米 15 上经启动器入口冷启动，WinPlay 1.3.2 在现有局域网模式下实测通过投屏、进入设置、上滑列表和返回桌面。测试时未运行开发内核或独立蓝牙代理，ADB 无端口转发。虚拟屏只用于隔离测试。
 
@@ -46,19 +38,17 @@ WinPlay 主动连接手机。开发内核把连接请求交给 bluetoothd，收�
 
 ```powershell
 adb shell run-as dev.idroid.panel mkfifo -m 600 files/dev/bt/cp-live
-# 使用当前已创建的虚拟屏编号替换 $displayId
-./scripts/Start-BluetoothDev.ps1 -DisplayId $displayId -WinPlay
+adb shell am start -n dev.idroid.panel/.MainActivity
 python tools/carplay_preview.py
 ```
 
-已存在同名管道时跳过第一步。开发包内的脚本位于包根目录。关闭预览窗口后运行 `adb shell run-as dev.idroid.panel rm -f files/dev/bt/cp-live` 即可停止后续预览。管道内的数据不会写入录像文件。
+已存在同名管道时跳过第一步。关闭预览窗口后运行 `adb shell run-as dev.idroid.panel rm -f files/dev/bt/cp-live` 即可停止后续预览。管道内的数据不会写入录像文件。
 
 电脑与手机在同一网络时选「现有局域网」，在 WinPlay 本机输入当前 Wi-Fi 名称和共享密码。热点模式要求 Windows 移动热点实际开启。不可把蓝牙握手当作视频接收成功。
 
-1. 车辆停稳后，使用获准的车机网络。打开 Android 的「iDroid 车机 Wi-Fi」，选择已连接的 Wi-Fi。只有 Android 支持本地双 STA 时才提供「另连车机热点」，需要手动输入 WPA2 信息并经过 Android 授权。本机仅显示已连接网络。没有自动从 iAP2 获取热点信息。
+1. 车辆停稳后，让手机连接获准的车机网络，在 iDroid 设置里打开「车机 Wi-Fi」。
 2. 检查 AirPlay 候选的名称、地址与端口，仅选择自己的车机。普通电脑和音箱也可能出现。选择只向开发内核登记一个目标 TCP 端点，不会主动发起 CarPlay 会话。点击断开撤销目标。不会删除手机原有 Wi-Fi 配置。
-3. 主应用直接集成时使用同 UID 的文件描述符传递和 Network.bindSocket。已安装的原版主应用签名不同，当前手机使用独立开发配套应用。其 AccessoryRelay 通过认证的本机 TCP 与开发内核交换指定端点的流量。开发脚本启动的 accessory-route 只处理登记与撤销。配套应用在指定 Android Network 上建连，网络丢失时关闭转发。跨应用模式下 getpeername 可能反映回环端点。仅支持一个确认的 TCP 目标，不支持通用 UDP、车机反向连接或多端口媒体传输。
-4. 原版 APK 内置的 fwprep 会在自行启动时恢复旧清单。开发启动脚本在 launchd 启动前使用配套 fwprep 恢复按需服务。在手机上实测 carkitd、caraccessoryd、accessoryd 的 15、7、19 个 Mach 服务声明均保留。服务声明不代表已建立会话。
+3. 主应用通过同 UID 的文件描述符传递和 Network.bindSocket 使用选中的网络。
 
 ## 已执行的检查
 
