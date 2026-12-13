@@ -8,9 +8,9 @@ from urllib.request import urlopen
 import zipfile
 
 
-RELEASE_TAG = "v0.6"
+RELEASE_TAG = "v0.7"
 RELEASE = f"https://github.com/tiann/iDroid/releases/download/{RELEASE_TAG}/iDroid-{RELEASE_TAG}.apk"
-RELEASE_SHA256 = "a4b7cf4301c6d88008ebff44141356c4bcd71308b04e8a9189c143a6d7a6f31c"
+RELEASE_SHA256 = "100c5b106f71d7c639e3990936486906027d3692b9f35cfd40ad8769b68520b8"
 UPSTREAM = {
     "reims-vgpu": "abc5591f05303feed659d4236edfdef15c03aec7",
     "metal2vulkan": "ea3ae5c095719234b213ec521b67e16b5dffc6d5",
