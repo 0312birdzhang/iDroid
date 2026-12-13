@@ -80,6 +80,15 @@ void event_port_gone(uint64_t name);
 bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
 // Sets the event of port `name` to `value`.
 void event_signal(uint64_t name, uint64_t value);
+
+// The scaler can run on any calling thread while a display swap is in flight.
+// Each operation uses its own connection until its reply has been received.
+bool scaler_event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
+bool scaler_event_signal(uint64_t name, uint64_t value);
+// Wait for the producer and make this frame CPU-readable in one operation.
+// Only for surfaces whose next writer waits for the scaler's release.
+bool scaler_surface_lock(uint32_t surface, uint64_t event, uint64_t ready, uint64_t release, uint32_t timeout_ms);
+
 // Shows surface `surface` on the display from the GPU's own picture of it (the host's display
 // link, kernel/display_link.h). False where the host shows nothing now. `*copied` (where
 // asked for): the picture is in the display's own buffer, and the surface may be drawn into
