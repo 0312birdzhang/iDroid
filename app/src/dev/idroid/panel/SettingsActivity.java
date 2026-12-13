@@ -159,9 +159,33 @@ public final class SettingsActivity extends Activity {
 
     // ---- the pages ----
 
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == WifiScanPermission.REQUEST) WifiScanPermission.result(this);
+        if (request == 874 && results.length == 1 &&
+                results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && Build.VERSION.SDK_INT >= 34)
+            AccessorySession.requestHotspot(this);
+    }
+
     private void main() {
         title.setText(R.string.settings_title);
         LinearLayout g = group(null);
+        if (Device.current(this) == Device.PHONE) {
+            row(g, "iOS Wi-Fi 扫描权限", "附近网络与当前连接名称", v -> WifiScanPermission.show(this));
+            if (BluetoothLink.available(this))
+                row(g, "无线 CarPlay", CarPlayPhone.read(Kernel.home(this)) == null
+                        ? "设置本机蓝牙地址" : "已配置 · 修改或清除本机蓝牙地址",
+                        v -> CarPlayPhone.show(this, this::render));
+            if (Build.VERSION.SDK_INT >= 34)
+                row(g, "车机 Wi-Fi", "选择网络与 AirPlay 服务", v -> AccessorySession.show(this));
+            row(g, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {
+                startActivity(new android.content.Intent(this, MainActivity.class)
+                        .setAction(GuestQuickActions.ACTION)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            });
+        }
         updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
         if (checking) updateDetail.setText(R.string.update_checking);
         g = group(getString(R.string.settings_device));
