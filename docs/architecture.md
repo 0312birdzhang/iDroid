@@ -14,11 +14,20 @@ app and links are structured, and where everything lives in the repository.
 - **Each iOS process is a Linux process**, created by `fork`. The kernel state shared across
   processes (ports, messages, the process table, IOSurfaces, memory entries) lives in a
   single shared memory arena.
+- **Mach fileports** keep the original open file description, including its access
+  mode and offset. Regular files stay queued as `SCM_RIGHTS` until the last send
+  right goes away. Each `fileport_makefd` peeks a new descriptor. Discarding the
+  message leaves the guest's POSIX record locks intact. The first eight queues
+  are inherited across forks. Additional queues and other descriptors such as
+  sockets use `pidfd_getfd` where available, or a Unix socket relay on older hosts.
+  When another task drops the last right, the owner's IPC watcher releases its
+  private descriptor even if the owner never uses a kqueue.
 - **One-time shared cache preparation (`fwprep cache`).** Ahead of boots, the dyld shared
   cache is rebased at slide 0 with thread-pointer reads rewritten. `arm64e` code runs with
-  pointer-authentication keys switched off (requires Linux 5.13+ on CPUs with PAuth; Linux
-  5.10 suffices on CPUs without PAuth), so signed pointers behave as plain pointers. Where a
-  processor lacks Armv8.3 features (RCpc, JSCVT, PAuth), authenticated branches and loads
+  pointer-authentication keys switched off, so signed pointers behave as plain pointers.
+  CPUs with PAuth need Linux 5.13+ or a kernel with PAC key control backported, such as
+  Android 5.10 GKI. The minimum without PAuth is Linux 4.19. Where a processor lacks
+  Armv8.3 features (RCpc, JSCVT, PAuth), authenticated branches and loads
   are rewritten to plain forms (and `LDAPR` to `LDAR` when RCpc is absent); remaining
   unsupported instructions trap and are handled in software by `ikernel` (`isa_compat.cpp`,
   experimental).
@@ -305,6 +314,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `kernel/loader.cpp`, `commpage.cpp` | shared cache, `dyld`, executable, initial stack, commpages |
 | `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, `sysctl`, `proc_info`; Mach traps |
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |
+| `kernel/fileport.cpp`, `pidfd.h` | file descriptor transfer through Mach ports and Android pidfd availability |
 | `kernel/threads.cpp`, `kevent.cpp` | pthreads, the workqueue, semaphores; `kqueue`, `kevent`, workloops |
 | `kernel/proc.cpp`, `shm.cpp`, `vm.cpp`, `memobj.cpp` | processes; the shared arena and its locks; the guest address space; memory entries |
 | `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link and the audio link |
