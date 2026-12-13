@@ -12,6 +12,9 @@ import (
 	"syscall"
 )
 
+// Progress records consumed by the Sailfish firmware setup UI.
+func step(name string) { fmt.Println("step", name) }
+
 // Same Apple CDN archive as Device.PHONE in the app. Keep the full IPSW so
 // a second installation can read it in place with installFirmware.
 const setupArchiveName = "iPhone14,7_27.2.1_24B156_Restore.ipsw"

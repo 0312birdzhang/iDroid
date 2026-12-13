@@ -26,7 +26,7 @@ python3 scripts/build-location.py
 mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build
 ```
 
-The scripts use CMake, Go, `aarch64-linux-gnu-gcc`, and `aarch64-linux-gnu-g++`. The GNSS provider can be built with the iOS SDK or with `clang` and `ld64.lld` on Linux. Keep `build/sailfish-gpu/`, `build/sailfish-kernel/ikernel`, and `build/guest-location/idroid-gps.dylib` when staging the SDK build. The launcher starts the GPU host before `launchd` and falls back to CPU rendering if GPU initialization fails. On compatible Wayland compositors it displays the GPU host's Android buffers in an input-transparent subsurface. Touch, display power state and fallback RGBA frames use the existing panel connection.
+The scripts use CMake, Go, zlib development files for the target architecture, `aarch64-linux-gnu-gcc`, and `aarch64-linux-gnu-g++`. The GNSS provider can be built with the iOS SDK or with `clang` and `ld64.lld` on Linux. Keep `build/sailfish-gpu/`, `build/sailfish-kernel/ikernel`, and `build/guest-location/idroid-gps.dylib` when staging the SDK build. The launcher starts the GPU host before `launchd` and falls back to CPU rendering if GPU initialization fails. On compatible Wayland compositors it displays the GPU host's Android buffers in an input-transparent subsurface. Touch, display power state and fallback RGBA frames use the existing panel connection.
 
 For the mainline variant, use WSL `Ubuntu-22.04` (Ubuntu 22.04.3 LTS).
 Prepare the patched upstream `idroid` branches with `scripts/gpu-sources.sh`.
@@ -51,3 +51,8 @@ build distribution remains Ubuntu 22.04.
 For comparisons, `harbour-guest-panel --renderer gpu-copy` keeps GPU rendering and uses the RGBA connection. `--renderer cpu` uses CPU rendering. Run one panel per prepared system. Set `IDROID_DISPLAY_STATS=1` to log the rate and P95 interval of the frames drawn over the copied path or acknowledged by a Wayland frame callback.
 
 `setup.log` is written next to the IPSW. The GPU and guest logs are `~/.cache/harbour-guest-panel/gpu-host.log` and `~/.cache/harbour-guest-panel/ikernel.log`. The panel logs to the user service journal.
+
+For a cross-built static zlib outside the compiler sysroot, set `CGO_CFLAGS`
+and `CGO_LDFLAGS` to its include/library directories and `ZLIB_LICENSE` to its
+license file when running `sailfish/build-fwprep.sh`. The fast APFS reader is
+applied by upstream `tools/fwprep/with-apfs.sh` during the build.

@@ -279,3 +279,33 @@ their pending Shared pool and installation status, while retaining the evidence.
   current mode intentionally uses native Vulkan for applications and a CPU
   compositor with copied display output. The previous 0.5 RPM remains on the
   device cache for rollback.
+
+
+## Upstream main update (2026-12-13)
+
+- Merged 33 commits after v0.6 through `cf4c80a`. Package release is
+  `0.6.0-2`; upstream has not published a newer release tag.
+- Adopted upstream stream-socket readiness and EV_CLEAR handling, replacing
+  overlapping local kqueue changes. Preserved the Sailfish setup entry point
+  while adopting the faster APFS install pipeline and phase timing. Restored
+  the setup/download progress record helper needed outside installFirmware.
+- Sailfish fwprep now builds through upstream with-apfs.sh. The arm64 static
+  binary links zlib 1.3.1 and includes its license notice.
+- GPU patches replayed and exported with gpu-sources.sh save; upstream narrow
+  unsigned-to-float fix is patch 0038, local optional narrow storage and Shared
+  DMA-BUF changes are 0039/0040. The native library and host are rebuilt from
+  these sources; the distributed guest bundle remains the verified official
+  v0.6 asset (a new iOS guest bundle is not built by the Sailfish pipeline).
+- Checks: fwprep/AEA tests, 49 runtime floor tests, 21 translator access tests, the new narrow integer
+  conversion regression, frame-hint regression and
+  600 descriptor transfers pass. RPM build/contents verification follows.
+  This update does not install or restart the device session.
+
+- Built `harbour-guest-panel-0.6.0-2.aarch64.rpm` with mainline support,
+  22,413,623 bytes, SHA-256
+  `d1061678f4f2f994ec340714ee0cd750adf679e64c370b33dc20ce1fa2e50373`.
+  SDK lint still reports 7 errors and 5 warnings (including existing static
+  executables and private RPATHs); packaging succeeds with its configured
+  TreatErrorsAsWarnings. This is not a clean lint result.
+- Extracted the RPM and verified all six core/native/guest loadable binary
+  images match current build inputs.
