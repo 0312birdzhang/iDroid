@@ -128,6 +128,19 @@ int g_self = 0;  // slot (== task) of this process
 
 Proc& self() { return g->procs[g_self]; }
 
+// Where iOS has the apps that are installed, its own and others', each with its extensions.
+constexpr char kAppsDir[] = "/var/containers/Bundle/Application/";
+
+// Whether the Sandbox policy lets this process make another one (XNU asks it in fork1(), for
+// fork() and for posix_spawn()). The profile of apps does not. They rely on it: many call fork()
+// to see whether it fails, and a child that was made all the same cannot use the frameworks of its
+// parent and ends on a fault. An app whose signature asks for no sandbox may.
+bool may_fork() {
+  if (!strstr(self().path, kAppsDir)) return true;
+  char value[16];
+  return trap::entitlement(self().path, "com.apple.private.security.no-sandbox", value, sizeof value);
+}
+
 // This process's host descriptor on its executable (ExecImage::fd), at a high number the
 // guest does not use (as fileports keep theirs). A fork's child inherits it with the image.
 int g_image_fd = -1;
@@ -390,12 +403,12 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     _exit(127);
   }
   // The Sandbox policy puts a program into a sandbox as it is entered when its signature
-  // names a profile, or when it is an app (those run in containers). "temporary-sandbox"
+  // names a profile, or when it is an app (those run in containers; see may_fork). "temporary-sandbox"
   // is the profile of daemons that have none of their own yet: it restricts nothing, and
   // such a process does not count as sandboxed (LaunchServices lets it map its database).
   static const char* const kProfileKeys[] = {"com.apple.private.sandbox.profile:embedded",
                                              "com.apple.private.sandbox.profile", "seatbelt-profiles"};
-  bool profile = strstr(path_buf, "/var/containers/Bundle/Application/") != nullptr;
+  bool profile = strstr(path_buf, kAppsDir) != nullptr;
   char value[128];
   for (const char* key : kProfileKeys)
     if (trap::entitlement(path_buf, key, value, sizeof value) && strcmp(value, "temporary-sandbox")) profile = true;
@@ -438,7 +451,22 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   idroid_enter_guest_regs(&r.x[0]);
 }
 
+// The host thread that ends this process, 0 while it lives. What on_exit() takes apart, the other
+// threads still use until the host has ended them: a wait of theirs would return that its semaphore
+// is gone, and libdispatch ends on a breakpoint of its own then, so that the log showed that crash
+// in place of the process's own end, or the parent was told of a signal for an exit. On XNU none
+// of them gets back to its program once exit() has begun.
+static std::atomic<int> g_ending{0};
+
+void stay_if_ending() {
+  const int by = g_ending.load(std::memory_order_acquire);
+  if (by == 0 || by == gettid()) return;
+  while (true) pause();  // (until the host ends the process)
+}
+
 void on_exit(int status) {
+  int none = 0;
+  if (!g_ending.compare_exchange_strong(none, gettid(), std::memory_order_acq_rel)) stay_if_ending();
   if (!g) return;
   if (self().pid == 1 || log_on(Log::kLoad))
     logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
@@ -692,6 +720,14 @@ bool poll_children() {
 // posix_spawn(pid_t* pid, const char* path, struct _posix_spawn_args_desc* adesc,
 //             char** argv, char** envp)
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
+  if (!may_fork()) {
+    // Asked before the program is looked for, as XNU makes the process first. With SETEXEC
+    // (psa_flags, as below) no process is made.
+    const uint64_t attr = a[2] ? reinterpret_cast<const uint64_t*>(a[2])[1] : 0;
+    short psa_flags = 0;
+    if (attr) memcpy(&psa_flags, reinterpret_cast<void*>(attr), 2);
+    if (!(psa_flags & 0x40)) return trap::Sys::fail(d::EPERM_);
+  }
   char hpath[path::kMax];
   const char* gpath = reinterpret_cast<const char*>(a[1]);
   if (int e = path::resolve(gpath, true, hpath)) return trap::Sys::fail(e);
@@ -936,6 +972,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
     ipc::become_task(slot);
     threads::reset_after_fork();
+    g_ending.store(0, std::memory_order_relaxed);  // (another thread of the parent's may have begun to end it)
     kevent::reset_after_fork();
     gpu::reset_after_fork();
     iosurface::reset_after_fork();
@@ -1031,6 +1068,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
 // thread, as a new task with an empty port space that inherits the special ports.
 // Returns the child's pid and 0 to the parent, and (anything, 1) to the child.
 trap::Sys fork() {
+  if (!may_fork()) return trap::Sys::fail(d::EPERM_);
   if (guest_sigchld_autoreap()) reap_auto_reaped_children();
   int32_t pid;
   int slot, pslot = -1;
@@ -1083,6 +1121,7 @@ trap::Sys fork() {
   }
   ipc::become_task(slot);
   threads::reset_after_fork();
+  g_ending.store(0, std::memory_order_relaxed);  // (another thread of the parent's may have begun to end it)
   kevent::reset_after_fork();
   gpu::reset_after_fork();
   iosurface::reset_after_fork();
@@ -1111,6 +1150,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
+  stay_if_ending();
   threads::kill_others();
   threads::reset_after_fork();
   kevent::reset_after_fork();

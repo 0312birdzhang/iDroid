@@ -7,7 +7,7 @@ final class BootStats {
     final long start;
     long launched = -1, connected = -1, ready = -1, first = -1, last = -1;
     long sampled = -1, fps = -1;
-    boolean failed, gpu, posterGpu;
+    boolean failed, gpu, serviceGpu;
     Process child;
 
     // Skip standalone radio switches and option/value pairs before the guest executable.

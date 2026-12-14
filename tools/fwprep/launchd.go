@@ -702,6 +702,9 @@ func jobCmd(args []string) error {
 	if err := refreshCachePatches(*root); err != nil {
 		return err
 	}
+	if err := refreshSoftPacga(*root, pacgaByCore); err != nil {
+		return err
+	}
 	if !isWatch(*root) {
 		// Wi-Fi registration can retry next boot. A damaged preferences
 		// file must not prevent DNS registration or the CPU overlay refresh.
@@ -712,5 +715,10 @@ func jobCmd(args []string) error {
 	if err := ensureOwnJobs(*root); err != nil {
 		return err
 	}
-	return saveCPUOverlay(filepath.Join(*root, "private/preboot/Cryptexes/OS", iosCacheDir))
+	if err := saveCPUOverlay(filepath.Join(*root, "private/preboot/Cryptexes/OS", iosCacheDir)); err != nil {
+		return err
+	}
+	// The app runs this before every boot.
+	clearSetAside(*root)
+	return nil
 }

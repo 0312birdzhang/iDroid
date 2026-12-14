@@ -100,10 +100,10 @@ final class Gpu {
      * metal2vulkan's floor, its host is tried once more under the small floor (floor.rs,
      * `small`: ARM's Mali-G78 is over that one), and then draws for the apps alone, the window
      * server compositing on the CPU (`--gpu-not backboardd`; the translator refuses the
-     * two-plane blends it composites with). On a phone only the two built-in wallpaper
-     * providers can use this fallback. Other clients require unsupported blend formats.
+     * two-plane blends it composites with). On a phone allow the wallpaper providers and,
+     * with the Camera2 provider installed, the capture service. The display stays on the CPU.
      */
-    static List<String> start(Context c, File home, PhoneDisplay display) {
+    static List<String> start(Context c, File home, PhoneDisplay display, boolean enableCamera) {
         if (!supportsHost()) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
@@ -151,28 +151,25 @@ final class Gpu {
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                boolean posters = small && device == Device.PHONE && drv != Driver.PANVK;
-                if (!posters) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
+                boolean restricted = small && device == Device.PHONE && drv != Driver.PANVK;
+                if (!restricted) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 cmd.add(socket(c));
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, socket(c))) {
                     Log.i(TAG, "the GPU's host is up (" + drv.label
-                            + (posters ? ", for wallpapers" : small && watch ? ", for the apps alone" : "") + ")");
+                            + (restricted ? ", for selected services" : small && watch ? ", for the apps alone" : "") + ")");
                     remember(c, home, drv);
-                    if (posters) {
+                    if (restricted) {
                         try {
                             PosterCache.refresh(new File(home, "root"));
                         } catch (IOException e) {
                             Log.w(TAG, "cannot refresh wallpaper thumbnails", e);
                         }
-                        List<String> restricted = new ArrayList<>();
-                        Collections.addAll(restricted, "--gpu", socket(c),
-                                "--gpu-only", "MercuryPosterExtension", "--gpu-only", "CollectionsPoster");
-                        return restricted;
+                        return serviceOptions(socket(c), home, true, enableCamera);
                     }
-                    List<String> o = options(c, home, small);
+                    List<String> o = options(c, home, small, enableCamera);
                     if (small && watch) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
@@ -188,17 +185,36 @@ final class Gpu {
         return Collections.emptyList();
     }
 
+    private static boolean hasCameraProvider(File home) {
+        return new File(home, "root/System/Library/MediaCapture/ISP.mediacapture").isFile();
+    }
+
+    static List<String> serviceOptions(String socket, File home, boolean restricted, boolean enableCamera) {
+        List<String> options = new ArrayList<>();
+        Collections.addAll(options, "--gpu", socket);
+        // An earlier boot may have installed the ISP. Leave its files intact.
+        // IOKit omits the camera if cameracaptured cannot use the GPU.
+        boolean capture = enableCamera && hasCameraProvider(home);
+        if (restricted) {
+            Collections.addAll(options, "--gpu-only", "MercuryPosterExtension", "--gpu-only", "CollectionsPoster");
+            if (capture) Collections.addAll(options, "--gpu-only", "cameracaptured");
+        } else if (!capture) {
+            Collections.addAll(options, "--gpu-not", "cameracaptured");
+        }
+        return options;
+    }
+
     /**
      * EXPERIMENTAL: works through an experimental driver (e.g. PanVK on Mali).
      * APPS: for the apps alone, the window server compositing on the CPU (watch second pass).
-     * POSTERS: wallpaper-only GPU acceleration on small-floor phones, the rest drawn on the CPU.
+     * SERVICES: GPU acceleration for wallpaper and camera services on small-floor phones, the rest drawn on the CPU.
      */
     enum Probe {
-        YES, EXPERIMENTAL, APPS, POSTERS, NO_HOST, REFUSED;
+        YES, EXPERIMENTAL, APPS, SERVICES, NO_HOST, REFUSED;
 
-        // Wallpaper acceleration does not change scrolling or app rendering.
+        // Accelerating these services does not change scrolling or app rendering.
         boolean cpuRendering() {
-            return this == POSTERS || this == NO_HOST || this == REFUSED;
+            return this == SERVICES || this == NO_HOST || this == REFUSED;
         }
     }
 
@@ -236,7 +252,7 @@ final class Gpu {
                 if (up) {
                     remember(c, home, drv);
                     if (small && watch) return Probe.APPS;
-                    if (small && device == Device.PHONE && drv != Driver.PANVK) return Probe.POSTERS;
+                    if (small && device == Device.PHONE && drv != Driver.PANVK) return Probe.SERVICES;
                     return drv == Driver.PANVK ? Probe.EXPERIMENTAL : Probe.YES;
                 }
                 if (!ended) { stuck = true; break; }
@@ -437,17 +453,8 @@ final class Gpu {
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
-    private static List<String> options(Context c, File home, boolean small) {
-        List<String> o = new ArrayList<>();
-        Collections.addAll(o, "--gpu", socket(c));
-        // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
-        // device is what preview draws through, and excluding it crash-loops the daemon
-        // ('Output can't be nil'). The retry cost of its refused pipelines (hundreds of
-        // creations a second, each a full translation in the host) is handled host-side,
-        // where gpu-host caches refused pipeline creates instead of re-translating them.
-        File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile())
-            Collections.addAll(o, "--gpu-not", "cameracaptured");
+    private static List<String> options(Context c, File home, boolean small, boolean enableCamera) {
+        List<String> o = serviceOptions(socket(c), home, false, enableCamera);
         if (Device.current(c) != Device.MAC) {
             Collections.addAll(o, "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                     "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
@@ -522,24 +529,32 @@ final class Gpu {
     }
 
     /**
-     * The rate the default display may refresh at: the highest mode at its current
-     * resolution at or under the peak the system allows (`saver`: capped at 60 Hz,
-     * which battery saver holds the panel to while it is on). 0 with no display.
-     * `peak_refresh_rate` is a per-user System setting, read for this app's user,
-     * and unset there is no known cap.
+     * The rate the active macOS or default display may refresh at: for macOS with a
+     * connected presentation display, uses that external display's active mode rate
+     * (capped at 60 Hz under battery saver); otherwise uses DEFAULT_DISPLAY's highest
+     * mode at its current resolution at or under the peak the system allows (`saver`:
+     * capped at 60 Hz). 0 with no display.
      */
     static float allowedRate(Context c, boolean saver) {
-        float allowed = 0;
-        Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        Display d = Device.current(c) == Device.MAC ? MacExternalDisplay.pickDisplay(c) : null;
+        boolean external = d != null;
+        if (d == null) {
+            DisplayManager dm = c.getSystemService(DisplayManager.class);
+            d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        }
         if (d == null) return 0;
+        Display.Mode now = d.getMode();
+        if (now == null) return 0;
+        float active = now.getRefreshRate();
+        if (external) return saver ? Math.min(active, 60f) : active;
         float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
         if (saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
-        float active = d.getMode().getRefreshRate();
+        float allowed = 0;
         // No known cap (no setting): keep the fastest mode at this resolution, as
         // before. With a cap but no mode fitting under it, clamp to the cap.
         for (Display.Mode m : d.getSupportedModes())
-            if (m.getPhysicalWidth() == d.getMode().getPhysicalWidth()
-                    && m.getPhysicalHeight() == d.getMode().getPhysicalHeight()
+            if (m.getPhysicalWidth() == now.getPhysicalWidth()
+                    && m.getPhysicalHeight() == now.getPhysicalHeight()
                     && (peak == 0 || m.getRefreshRate() <= peak + 1))
                 allowed = Math.max(allowed, m.getRefreshRate());
         if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
