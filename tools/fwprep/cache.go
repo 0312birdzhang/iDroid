@@ -865,8 +865,8 @@ func applyPatches(b []byte, patches []codePatch) (int, error) {
 	}
 	var todo []located
 	done := 0
-	for i := range activePatches {
-		p := &activePatches[i]
+	for i := range patches {
+		p := &patches[i]
 		if p.cpuSubcache != "" {
 			continue
 		}

@@ -143,7 +143,7 @@ final class Gpu {
                 }
                 boolean posters = small && device == Device.PHONE;
                 if (!posters) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
-                cmd.add(SOCKET);
+                cmd.add(socket(c));
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
@@ -158,7 +158,7 @@ final class Gpu {
                             Log.w(TAG, "cannot refresh wallpaper thumbnails", e);
                         }
                         List<String> restricted = new ArrayList<>();
-                        Collections.addAll(restricted, "--gpu", SOCKET,
+                        Collections.addAll(restricted, "--gpu", socket(c),
                                 "--gpu-only", "MercuryPosterExtension", "--gpu-only", "CollectionsPoster");
                         return restricted;
                     }
