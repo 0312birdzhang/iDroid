@@ -27,6 +27,19 @@ ApplicationWindow {
         }
     }
 
+    Component {
+        id: ipaPicker
+
+        FilePickerPage {
+            title: ipaAction
+            nameFilters: ["*.ipa"]
+            onSelectedContentPropertiesChanged: {
+                if (selectedContentProperties && selectedContentProperties.filePath)
+                    ipaInstaller.installIpa(selectedContentProperties.filePath)
+            }
+        }
+    }
+
     initialPage: Component {
         Page {
             allowedOrientations: Orientation.All
@@ -47,7 +60,7 @@ ApplicationWindow {
 
                     ComboBox {
                         label: qsTr("System")
-                        enabled: !firmwareSetup.busy && firmwareSetup.canSelectDevice
+                        enabled: !ipaInstaller.busy && !firmwareSetup.busy && firmwareSetup.canSelectDevice
                         currentIndex: firmwareSetup.selectedDevice
                         menu: ContextMenu {
                             MenuItem { text: "iPhone 14 — iOS"; onClicked: firmwareSetup.selectedDevice = 0 }
@@ -66,7 +79,7 @@ ApplicationWindow {
 
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
-                        enabled: !firmwareSetup.busy
+                        enabled: !ipaInstaller.busy && !firmwareSetup.busy
                         text: carPlayTitle
                         description: carPlayHint
                         checked: window.carPlayEnabled
@@ -106,15 +119,33 @@ ApplicationWindow {
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: firmwareSetup.action
                         visible: text.length > 0
-                        enabled: firmwareSetup.actionEnabled
+                        enabled: firmwareSetup.actionEnabled && !ipaInstaller.busy
                         onClicked: firmwareSetup.trigger()
+                    }
+
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: ipaAction
+                        visible: ipaInstaller.available
+                        enabled: !ipaInstaller.busy
+                        onClicked: pageStack.push(ipaPicker)
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        visible: ipaInstaller.available
+                        text: ipaInstaller.status || ipaHint
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: ipaInstaller.status ? Theme.primaryColor : Theme.secondaryColor
                     }
 
                     Button {
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: firmwareSetup.importAction
                         visible: !firmwareSetup.busy
-                        enabled: firmwareSetup.hostSupported
+                        enabled: firmwareSetup.hostSupported && !ipaInstaller.busy
                         onClicked: pageStack.push(archivePicker)
                     }
                 }

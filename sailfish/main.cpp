@@ -7,6 +7,7 @@
 #include "firmware-setup.h"
 #include "host-hardware.h"
 #include "home-overlay.h"
+#include "ipa-installer.h"
 #include "location-link.h"
 
 #include <QBackingStore>
@@ -331,8 +332,7 @@ public:
         const QString ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
         const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
         if (!jobError.isEmpty() && qgetenv("IDROID_IAP_IN") == "1") { fail(jobError); return; }
-        if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
-        else qWarning() << "IPA installer unavailable" << ipaError << jobError;
+        if (!ipaError.isEmpty() || !jobError.isEmpty()) qWarning() << "IPA installer unavailable" << ipaError << jobError;
         if (dnsError.isEmpty())
             qInfo("iOS DNS bridge prepared");
         else
@@ -941,20 +941,14 @@ int main(int argc, char* argv[]) {
     if (model != QStringLiteral("iPhone14,7") && model != QStringLiteral("iPad14,1")) options.showHelp(EXIT_FAILURE);
     FirmwareSetup setup(options.value(firmware), model == QStringLiteral("iPad14,1") ? 1 : 0);
     std::unique_ptr<PanelWindow> window;
+    IpaInstaller installer;
     QQuickView setupView;
     auto openPanel = [&] {
         const QString directory = setup.firmwareDirectory();
-        const QString installed = preparedDirectory(directory);
+        const QString installed = setup.selectedSystem();
         if (installed.isEmpty()) return false;
-        QFile identity(QDir(installed).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
-        QString installedModel = QStringLiteral("iPhone14,7");
-        if (identity.open(QIODevice::ReadOnly)) {
-            for (const auto& line : identity.readAll().split('\n'))
-                if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
-        }
-        if (installedModel != setup.deviceModel()) return false;
         if (setupView.rootObject()) {
-            const bool enabled = installedModel == "iPhone14,7" &&
+            const bool enabled = setup.deviceModel() == "iPhone14,7" &&
                 setupView.rootObject()->property("carPlayEnabled").toBool();
             if (enabled) qputenv("IDROID_IAP_IN", "1");
             else qunsetenv("IDROID_IAP_IN");
@@ -972,6 +966,16 @@ int main(int argc, char* argv[]) {
     setupView.rootContext()->setContextProperty("carPlayHint", localized(
         "For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.",
         "本次启动使用蓝牙和当前 Wi-Fi 网络。首次开启会更新 iOS 显示缓存并保留备份。"));
+    auto updateInstaller = [&] {
+        const QString system = setup.busy() || !setup.hostSupported() ? QString() : setup.selectedSystem();
+        installer.setRoot(system.isEmpty() ? QString() : QDir(system).filePath(QStringLiteral("root")));
+    };
+    QObject::connect(&setup, &FirmwareSetup::changed, &installer, updateInstaller);
+    updateInstaller();
+    setupView.rootContext()->setContextProperty("ipaInstaller", &installer);
+    setupView.rootContext()->setContextProperty("ipaAction", localized("Install IPA", "安装 IPA"));
+    setupView.rootContext()->setContextProperty("ipaHint", localized(
+        "Select an unencrypted ARM64 IPA, then tap Start to install it.", "选择未加密的 ARM64 IPA，解包后点「启动」完成安装。"));
     setupView.setTitle(application.applicationDisplayName());
     setupView.setResizeMode(QQuickView::SizeRootObjectToView);
     setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);

@@ -7,12 +7,10 @@ Item {
     property real positionX: Math.max(0, Math.min(1, savedHomeX))
     property real positionY: Math.max(0, Math.min(1, savedHomeY))
     property real buttonSize: Math.min(Theme.itemSizeSmall, root.width / 3, root.height)
-    property real buttonGap: Theme.paddingSmall
-    property real groupWidth: 2 * buttonSize + buttonGap
-    property real groupX: positionX * Math.max(0, root.width - groupWidth)
+    property real groupX: positionX * Math.max(0, root.width - buttonSize)
     property real groupY: positionY * Math.max(0, root.height - buttonSize)
     function updateRegion() {
-        homeOverlay.setButtonRects(groupX, groupX + buttonSize + buttonGap, groupY, buttonSize)
+        homeOverlay.setButtonRect(groupX, groupY, buttonSize)
     }
     Component.onCompleted: updateRegion()
 
@@ -60,33 +58,11 @@ Item {
                 var dy = p.y - pressY
                 if (!moved && Math.sqrt(dx * dx + dy * dy) < Theme.paddingMedium) return
                 moved = true
-                root.positionX = Math.max(0, Math.min(1, (initialX + dx) / Math.max(1, root.width - root.groupWidth)))
+                root.positionX = Math.max(0, Math.min(1, (initialX + dx) / Math.max(1, root.width - root.buttonSize)))
                 root.positionY = Math.max(0, Math.min(1, (initialY + dy) / Math.max(1, root.height - button.height)))
             }
             onReleased: if (moved) homeOverlay.savePosition(root.positionX, root.positionY)
             onClicked: if (!moved) homeOverlay.goHome()
-        }
-    }
-
-    Rectangle {
-        id: ipaButton
-        width: root.buttonSize
-        height: width
-        x: root.groupX + root.buttonSize + root.buttonGap
-        y: root.groupY
-        radius: width / 2
-        color: ipaTouch.pressed ? "#dd505050" : "#bb202020"
-        border.color: "#bbffffff"
-        Label {
-            anchors.centerIn: parent
-            text: "IPA"
-            font.pixelSize: Math.max(10, parent.width / 4)
-            color: "white"
-        }
-        MouseArea {
-            id: ipaTouch
-            anchors.fill: parent
-            onClicked: homeOverlay.openIpaPicker()
         }
     }
 }

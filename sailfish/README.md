@@ -18,7 +18,7 @@ While the panel is active, the guest can receive satellite fixes from Sailfish's
 
 The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and Metal bundle from iDroid v0.7. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
-While iOS or iPadOS is running, tap **IPA** beside the floating Home button to list IPA files in Downloads. Use **Folders** to browse another directory. Selecting an unencrypted ARM64 `.ipa` queues its app in the current system. Return to the guest while installation continues. Reopen **IPA** to check the latest registration or rollback result. Registration does not guarantee that the app will launch.
+For a prepared system, tap **Install IPA** below **Start**. The native Sailfish file picker works like **Import IPSW**. Choose a storage location and select an unencrypted ARM64 `.ipa` file. Wait for the queue confirmation, then tap **Start**. The guest installs queued apps during boot. Reopen setup with the same model selected to see the latest installation or rollback result. Registration does not guarantee that the app will launch.
 
 See [WSL RPM packaging](BUILDING.md) for the PowerShell build command and toolchain paths. From the repository root, stage the verified release assets and build with the Sailfish SDK.
 

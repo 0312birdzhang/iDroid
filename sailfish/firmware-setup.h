@@ -32,6 +32,7 @@ public:
     void selectDevice(int index);
     QString firmwareDirectory() const;
     QString deviceModel() const;
+    QString selectedSystem() const;
     explicit FirmwareSetup(const QString& directory, int device);
     ~FirmwareSetup() override;
 

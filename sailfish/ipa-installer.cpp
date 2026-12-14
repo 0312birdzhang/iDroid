@@ -4,13 +4,11 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QUuid>
 
 IpaInstaller::IpaInstaller() {
-    message = localized("Installer unavailable", "安装服务不可用");
-    timer.setInterval(1500);
-    connect(&timer, &QTimer::timeout, this, &IpaInstaller::pollResult);
     connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) report(process.errorString());
     });
@@ -20,13 +18,19 @@ IpaInstaller::IpaInstaller() {
             report(localized("Unpacking failed. ", "解包失败。") + QString::fromUtf8(process.readAllStandardError()).trimmed());
             return;
         }
-        timer.start();
         pollResult();
     });
 }
 
 void IpaInstaller::setRoot(const QString& directory) {
+    if (directory == root) return;
     root = directory;
+    name.clear();
+    job.clear();
+    if (root.isEmpty()) {
+        report({});
+        return;
+    }
     const QDir jobs(root + QStringLiteral("/private/var/idroid/install-jobs"));
     const auto records = jobs.entryList({QStringLiteral("[0-9]*-*-*-*-*-*-*-*")},
                                         QDir::Files | QDir::NoSymLinks, QDir::Name | QDir::Reversed);
@@ -34,7 +38,6 @@ void IpaInstaller::setRoot(const QString& directory) {
         job = records.first();
         QFile record(jobs.filePath(job));
         if (record.open(QIODevice::ReadOnly)) name = QString::fromUtf8(record.readLine(1024)).trimmed();
-        timer.start();
         pollResult();
     } else report({});
 }
@@ -45,8 +48,7 @@ void IpaInstaller::report(const QString& text) {
 }
 
 void IpaInstaller::installIpa(const QString& path) {
-    if (busy()) return;
-    timer.stop();
+    if (!available() || busy()) return;
     const QFileInfo source(path);
     name = source.fileName();
     if (source.isDir()) {
@@ -67,7 +69,7 @@ void IpaInstaller::pollResult() {
     const QString inbox = root + QStringLiteral("/private/var/mobile/Media/iDroidInbox/");
     QFile receipt(inbox + QStringLiteral(".results/") + job);
     if (!QFileInfo(receipt).isFile() || QFileInfo(receipt).isSymLink() || !receipt.open(QIODevice::ReadOnly)) {
-        report(localized("Queued. Waiting for the system.", "已排队，等待系统处理。"));
+        report(localized("Queued. Tap Start to install.", "已加入队列，请点「启动」完成安装。"));
         return;
     }
     const auto stage = receipt.readLine(128).trimmed();
@@ -77,7 +79,6 @@ void IpaInstaller::pollResult() {
     else if (stage == "registering") report(localized("Registering…", "正在注册…"));
     else if (stage == "restoring") report(localized("Restoring…", "正在恢复旧版…"));
     else {
-        timer.stop();
         if (stage == "installed") report(localized("Registered. Check the Home Screen.", "注册成功，请在主屏幕查看。"));
         else if (stage == "restored") report(localized("Update failed. Previous version restored. ", "更新失败，已恢复旧版。") + detail);
         else if (stage == "recovery") report(localized("Restart the guest to retry recovery. ", "请重启客体系统以重试恢复。") + detail);

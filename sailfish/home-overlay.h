@@ -5,8 +5,6 @@
 #include <QQuickView>
 #include <QWindow>
 
-#include "ipa-installer.h"
-
 // Independent implementation of the notification-layer/input-region design in
 // RooTheater-SailfishOS commit 1e1afa71128b880aa3658ff5a0cd593f2fd0ca1c.
 class HomeOverlay : public QObject {
@@ -14,12 +12,9 @@ class HomeOverlay : public QObject {
 public:
     explicit HomeOverlay(QWindow* panel);
     void setEnabled(bool enabled);
-    Q_INVOKABLE void setButtonRects(qreal homeX, qreal ipaX, qreal y, qreal size);
+    Q_INVOKABLE void setButtonRect(qreal homeX, qreal y, qreal size);
     Q_INVOKABLE void savePosition(qreal x, qreal y);
     Q_INVOKABLE void goHome();
-    Q_INVOKABLE void openIpaPicker();
-    Q_INVOKABLE void closeIpaPicker();
-    void setIpaRoot(const QString& root);
 
 signals:
     void homeRequested();
@@ -32,8 +27,5 @@ private:
     void applyRegions();
     QWindow* panel;
     QQuickView view;
-    IpaInstaller ipaInstaller;
-    QQuickView ipaPickerView;
     bool enabled = false;
-    bool ipaPickerOpen = false;
 };
