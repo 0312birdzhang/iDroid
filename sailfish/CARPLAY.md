@@ -84,16 +84,22 @@ stage=$(mktemp -d)
 - 临时加 `IDROID_WIFI_TRACE=1` 后检查 `~/.cache/harbour-guest-panel/systems/*/ikernel.log` 的 `wifi-ioctl`。0.7.1-6 上 wifid 的 en0 GET1 成功，但 GET103 返回 2。0.7.1-7 从 ConnMan 获取 BSSID、频率和安全类型，从 `/proc/net/wireless` 读取对应接口的信号强度，补充一条已关联接入点记录及空的 RSN 区。没有有效测量时保留基础快照，不生成邻近网络。真机快照 192 字节，GET103 连续四次 `daemon=1 err=0`。强制停止服务可留下旧快照，18 秒后过期，下一次启动会清除。0.7.1-6 一次诊断启动发生 backboardd 断点及 SpringBoard 重启，未确定原因，日常关闭诊断。
 - 0.7.1-7 aarch64，构建时间 `1797214095`，RPM SHA-256 `04b406b58304776f1075d5e134f944f4db7233f6f725b7305990ba02b5a3dc0f`。rpmlint 仍有 5 个错误和 5 个警告。上传摘要、rpm -V、运行进程与安装文件哈希核对通过。无诊断启动使用临时用户服务 `idroid-car7`，可用 `systemctl --user stop idroid-car7` 结束。本机 SpringBoard、backboardd、wifid、bluetoothd、accessoryd、carkitd、AVC 子进程运行，BlueZ hci1 已发布 iAP UUID。未连接接收端，尚无投屏和触控结果。
 
-## 下一阶段
-
-1. 在有效 WinPlay 接收会话下验证 BlueZ `NewConnection`、RFCOMM 安全等级与密钥长度、iOS `bluetoothd` 协商及断开重连。当前 Windows 已安装并运行 WinPlay 1.3.2，但未启动接收会话，蓝牙配对状态不代表已建立 iAP 或投屏。
-2. 在 Jolla Phone 验证 Wi-Fi 断线、恢复和 iOS 设置页显示，排查曾出现的 backboardd 断点。
-3. 验证真实 Guest VT 桥回调和外接屏共享事件的 ready、回读、release 顺序。带负载复测强制关键帧耗时。
-4. 验证 v0.7 bundle 在真实 CarPlay 会话下的 IOSurface 监听器回调及显示器断开后的清理。
-5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
-
 ## 2026-12-14 第六阶段 · 关联 Wi-Fi BSS 与 Guest 查询闭环
 
 - `WlanLink::snapshot` 可接收 `/proc/net/wireless` 内容供离线测试。正常运行仍从系统文件读取。新增 WSL 主机测试用隔离回环地址和固定 ConnMan 属性生成一条关联 BSS，并验证 WIF1 读取、扫描项解码、CURRENT_NETWORK 查询、频率、RSSI、安全类型，以及有符号和 8 位回绕 RSSI。无效多播 BSSID 不会输出扫描行。
 - 完整命令见 [BUILDING.md](BUILDING.md)。测试通过。它覆盖 Sailfish 快照到 guest 查询的纯数据路径，不能代替手机 ConnMan 实测、WinPlay Bluetooth 握手或画面输入验收。
-- 本轮本机检测到 WinPlay 1.3.2 正在运行，电脑局域网地址与 Jolla Phone 同属 `192.168.3.0/24`。WinPlay 当前未监听接收端口，也未观察到与手机建立的会话。蓝牙中存在 Windows 配对且 ACL 已连接的记录，但尚无应用层 iAP 证据。
+
+## 第七阶段 · WinPlay 真机认证
+
+- 0.7.1-8 的 WinPlay 1.3.2 局域网接收端已监听 TCP 17000，但发送 12 字节后收到 0 字节。用 Windows 配对的 Jolla Phone 直连 Wireless iAP UUID 复现立即断开，面板记录 `Cannot verify RFCOMM security level and key size`。一次临时服务主进程正常退出后子进程清理超时，原因未确认。
+- Linux 6.12 的 [RFCOMM](https://github.com/torvalds/linux/blob/v6.12/net/bluetooth/rfcomm/sock.c) 固定返回零长度。[L2CAP](https://github.com/torvalds/linux/blob/v6.12/net/bluetooth/l2cap_sock.c) 在已连接时返回实际长度。0.7.1-9 只在 RFCOMM 等级至少 MEDIUM 且长度为零时，用相同本机和对端地址打开临时 SDP 通道，核对 HCI handle 和安全等级，仍要求长度 7 至 16。连接等待上限 450 ms，在面板线程执行。对端不支持时拒绝连接。日志仅记录阶段、长度及计数。
+- Jolla Phone 安装 0.7.1-9 aarch64，构建时间 `1797220025`，RPM SHA-256 `c778c542742aeeaf80330d3f855c18f330285459be1651752d605d315c59f90e`。摘要、rpm -V 和运行文件校验通过。rpmlint 5 错误 5 警告。WSL WIF1 与 ASan/UBSan iap-mux 测试通过。
+- 退出 WinPlay 接收后，Windows 对已配对手机的 iAP UUID 发送 6 字节 iAP2 Detect，检查相同回复。首次安全检查通过但 Guest 未回复，随后两次收到正确回复，约 640 和 375 ms。实际 WinPlay 选择该手机，启动接收，面板报告等级 2、长度 16。WinPlay 显示 MFi 认证已通过，等待 CarPlay 请求。Guest 启动 ACCCarPlayService 和 CarPlaySetup。临时服务 `idroid-tr9`，检查 `grep BlueZ ~/.cache/harbour-guest-panel/idroid-tr9.log`。复测可在启动命令前添加 `QT_LOGGING_TO_CONSOLE=1`，用 `umask 077` 保护重定向日志。
+
+## 下一阶段
+
+1. 在 Guest 确认 CarPlay 首次授权和 Siri 状态，观察 TCP 17000、SETUP、RECORD 及断开重连。排查冷启动首次探测无回复。
+2. 在 Jolla Phone 验证 Wi-Fi 断线、恢复和 iOS 设置页显示，排查曾出现的 backboardd 断点。
+3. 验证真实 Guest VT 桥回调和外接屏共享事件的 ready、回读、release 顺序。带负载复测强制关键帧耗时。
+4. 验证 v0.7 bundle 在真实 CarPlay 会话下的 IOSurface 监听器回调及显示器断开后的清理。
+5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
