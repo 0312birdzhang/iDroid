@@ -1424,7 +1424,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     static boolean isMouseEvent(MotionEvent e) {
-        if (e.isFromSource(InputDevice.SOURCE_MOUSE)) return true;
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE)
+                || e.isFromSource(InputDevice.SOURCE_TOUCHPAD)) return true;
         return e.getPointerCount() > 0 && e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE;
     }
 
@@ -1434,6 +1435,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if ((s & MotionEvent.BUTTON_PRIMARY) != 0) mask |= 1;
         if ((s & MotionEvent.BUTTON_SECONDARY) != 0) mask |= 2;
         if ((s & MotionEvent.BUTTON_TERTIARY) != 0) mask |= 4;
+        if ((s & MotionEvent.BUTTON_BACK) != 0) mask |= 8;
+        if ((s & MotionEvent.BUTTON_FORWARD) != 0) mask |= 16;
         return mask;
     }
 
@@ -1518,7 +1521,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (action == MotionEvent.ACTION_SCROLL
                 || action == MotionEvent.ACTION_HOVER_ENTER
                 || action == MotionEvent.ACTION_HOVER_MOVE
-                || action == MotionEvent.ACTION_HOVER_EXIT) {
+                || action == MotionEvent.ACTION_HOVER_EXIT
+                || action == MotionEvent.ACTION_BUTTON_PRESS
+                || action == MotionEvent.ACTION_BUTTON_RELEASE) {
             if (handleMouseEvent(e, getWidth(), getHeight())) return true;
         }
         return super.onGenericMotionEvent(e);
