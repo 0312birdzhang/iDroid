@@ -33,12 +33,20 @@ type setupProfile struct {
 	reserve     int64
 }
 
-// URLs and sizes follow Device.java; full-archive SHA-256 from the ipsw.me
-// device API for build 24B156 (queried 2026-12-13).
+// URLs and sizes follow Device.java. Full-archive SHA-256 from ipsw.me for
+// 24B156 and AppleDB osFiles/watchOS/24x - 27.x/24S118.json for Watch7,1.
 func profileForSetup(device string) (setupProfile, error) {
 	switch device {
 	case phoneDevice:
 		return setupProfile{setupArchiveName, phoneArchive, 39_200_000_000}, nil
+	case "Watch7,1":
+		const name = "Watch7,1_27.2_24S118_Restore.ipsw"
+		// Device.WATCH budgets 24 GB including its 5 GB System image.
+		return setupProfile{name, archiveDownload{
+			url:    "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/" + name,
+			size:   firmwares[device].ipswSize,
+			sha256: "45f2835038bf73159dc2e7b274c839fcd0dfa59a5c0834c012f8d6926183c8fd",
+		}, 19_000_000_000}, nil
 	case "iPad14,1":
 		return setupProfile{"iPad_Fall_2021_27.2.1_24B156_Restore.ipsw", archiveDownload{
 			url:    "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
@@ -57,7 +65,7 @@ func setup(args []string) error {
 	directory := fl.String("directory", "", "directory for the IPSW and prepared system")
 	ikernel := fl.String("ikernel", "", "path to ikernel")
 	ipsw := fl.String("ipsw", "", "use an existing, verified IPSW in place")
-	device := fl.String("device", phoneDevice, "firmware model: iPhone14,7 or iPad14,1")
+	device := fl.String("device", phoneDevice, "firmware model: iPhone14,7, iPad14,1 or Watch7,1")
 	fl.Parse(args)
 	profile, err := profileForSetup(*device)
 	if err != nil {

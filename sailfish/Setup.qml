@@ -52,6 +52,7 @@ ApplicationWindow {
                         menu: ContextMenu {
                             MenuItem { text: "iPhone 14 — iOS"; onClicked: firmwareSetup.selectedDevice = 0 }
                             MenuItem { text: "iPad mini 6 — iPadOS"; onClicked: firmwareSetup.selectedDevice = 1 }
+                            MenuItem { text: "Apple Watch Series 9 — watchOS"; onClicked: firmwareSetup.selectedDevice = 2 }
                         }
                     }
 

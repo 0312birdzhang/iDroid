@@ -8,9 +8,9 @@ from urllib.request import urlopen
 import zipfile
 
 
-RELEASE_TAG = "v0.7"
+RELEASE_TAG = "v0.8"
 RELEASE = f"https://github.com/tiann/iDroid/releases/download/{RELEASE_TAG}/iDroid-{RELEASE_TAG}.apk"
-RELEASE_SHA256 = "100c5b106f71d7c639e3990936486906027d3692b9f35cfd40ad8769b68520b8"
+RELEASE_SHA256 = "f4846666616cb02c66ad9726ec48fa128c6869a0c5bf2a6d42f516f5e121ad13"
 UPSTREAM = {
     "reims-vgpu": "abc5591f05303feed659d4236edfdef15c03aec7",
     "metal2vulkan": "ea3ae5c095719234b213ec521b67e16b5dffc6d5",
@@ -40,6 +40,7 @@ def main():
         for name in ("reims-graphics", "Info.plist", "wire-version-3", "_CodeSignature/CodeResources"):
             path = f"{bundle}/{name}"
             files[path] = apk.read("assets/gpu/" + path)
+            files["watch/" + path] = apk.read("assets/gpu-watch/" + path)
 
     source_links = [f"https://github.com/tiann/iDroid/tree/{RELEASE_TAG}"]
     for project, revision in UPSTREAM.items():

@@ -5,7 +5,7 @@
 // step is done, on the device and on a computer alike:
 //
 //	fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]   all of it (what the app runs)
-//	fwprep setup -directory DIR -ikernel PATH [-ipsw FILE]            download or import and prepare iOS on Sailfish
+//	fwprep setup -directory DIR -ikernel PATH [-device MODEL] [-ipsw FILE]   download or import on Sailfish
 //	fwprep cache [-from SRC | -patch-only | -screen-only] [-ldar] [-nopauth] [-nolse2] DIR      the shared cache (cache.go)
 //	fwprep registry DEVICETREE OUT.bin                       the IOKit registry (registry.go)
 //	fwprep registry -root DIR [DEVICETREE]                   the root's, again if an older fwprep
@@ -75,7 +75,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]
-       fwprep setup -directory DIR -ikernel PATH [-ipsw FILE]
+       fwprep setup -directory DIR -ikernel PATH [-device MODEL] [-ipsw FILE]
        fwprep ipa ROOT JOB-ID FILE.ipa
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]

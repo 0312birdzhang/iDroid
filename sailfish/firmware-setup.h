@@ -27,6 +27,9 @@ class FirmwareSetup : public QObject {
     Q_PROPERTY(int selectedDevice READ selectedDevice WRITE selectDevice NOTIFY changed)
     Q_PROPERTY(bool canSelectDevice READ canSelectDevice CONSTANT)
 public:
+    enum Device { Phone, Pad, Watch };
+    static int indexForModel(const QString& model);
+    bool isWatch() const { return deviceIndex == Watch; }
     int selectedDevice() const { return deviceIndex; }
     bool canSelectDevice() const { return customDirectory.isEmpty(); }
     void selectDevice(int index);

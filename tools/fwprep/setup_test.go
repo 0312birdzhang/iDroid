@@ -17,9 +17,34 @@ func TestSetupProfiles(t *testing.T) {
 			t.Fatalf("invalid profile for %s: %+v", model, p)
 		}
 	}
-	for _, model := range []string{"", macDevice, "Watch7,1", "unknown"} {
+	for _, model := range []string{"", macDevice, "Watch7,2", "unknown"} {
 		if _, err := profileForSetup(model); err == nil {
 			t.Fatalf("accepted %q", model)
+		}
+	}
+}
+
+func TestWatchSetup(t *testing.T) {
+	const model = "Watch7,1"
+	p, err := profileForSetup(model)
+	if err != nil || p.archiveName != "Watch7,1_27.2_24S118_Restore.ipsw" ||
+		filepath.Base(p.archive.url) != p.archiveName || p.archive.size != 5578255034 ||
+		len(p.archive.sha256) != 64 || p.reserve != 19_000_000_000 {
+		t.Fatalf("invalid watch profile: %+v, %v", p, err)
+	}
+	if members := firmwares[model].members(); len(members) != 2 || members[1].name != "141-08453-168.dmg.aea" {
+		t.Fatalf("expected the watch tree and System image only: %+v", members)
+	}
+	dir := filepath.Join(t.TempDir(), ".setup")
+	if err := openSetupStageForDevice(dir, model); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSetupDevice(dir, model); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{phoneDevice, "iPad14,1"} {
+		if openSetupStageForDevice(dir, other) == nil || checkSetupDevice(dir, other) == nil {
+			t.Fatalf("%s reused watch files", other)
 		}
 	}
 }

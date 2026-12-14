@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
-Version:    0.7.1
-Release:    15
+Version:    0.8.0
+Release:    1
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -33,7 +33,7 @@ ExclusiveArch: aarch64
 %global __provides_exclude_from ^(%{gpu_dir}|%{native_dir})/.*
 
 %description
-Download and prepare iOS or iPadOS firmware.
+Download and prepare iOS, iPadOS or watchOS firmware.
 Display and control the prepared system with iDroid.
 
 %prep
@@ -72,6 +72,7 @@ install -D -m644 build/sailfish-gpu/libreims_vgpu_compile.so "$gpu/libreims_vgpu
 install -D -m644 build/sailfish-gpu/libreims_vgpu.so "$gpu/libreims_vgpu.so"
 for file in reims-graphics Info.plist wire-version-3 _CodeSignature/CodeResources; do
     install -D -m644 "build/sailfish-gpu/$bundle/$file" "$gpu/$bundle/$file"
+    install -D -m644 "build/sailfish-gpu/watch/$bundle/$file" "$gpu/watch/$bundle/$file"
 done
 install -d %{buildroot}%{_datadir}/licenses/%{name}-gpu
 install -m644 build/sailfish-gpu/licenses/*.txt %{buildroot}%{_datadir}/licenses/%{name}-gpu/
@@ -110,8 +111,13 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/libreims_vgpu.so
 %{gpu_dir}/libidroid_refresh.so
 %{gpu_dir}/reims-graphics.bundle
+%{gpu_dir}/watch
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.8.0-1
+- Merge upstream v0.8 and Sailfish CarPlay. Refresh the GPU and guest components.
+- Add experimental watchOS 27.2 setup, Metal bundle and Digital Crown controls.
+
 * Mon Dec 14 2026 iOS Panel - 0.7.1-15
 - Paint an opaque background behind the IPA picker and installation status.
 

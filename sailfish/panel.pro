@@ -7,7 +7,7 @@ LIBS += -ldl
 QMAKE_LFLAGS_RELEASE += -pie -s
 TARGET = harbour-guest-panel
 SOURCES = avc-service.cpp radio-link.cpp iap-mux.cpp wlan-link.cpp main.cpp direct-display.cpp firmware-setup.cpp host-hardware.cpp camera-link.cpp location-link.cpp home-overlay.cpp ipa-installer.cpp panel-wayland-client.c
-HEADERS = radio-link.h iap-mux.h wlan-link.h direct-display.h firmware-setup.h host-hardware.h camera-link.h location-link.h home-overlay.h ipa-installer.h panel-wayland-client.h
+HEADERS = watch-panel.h radio-link.h iap-mux.h wlan-link.h direct-display.h firmware-setup.h host-hardware.h camera-link.h location-link.h home-overlay.h ipa-installer.h panel-wayland-client.h
 RESOURCES = setup.qrc
 
 target.path = /usr/bin

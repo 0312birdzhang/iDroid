@@ -17,7 +17,7 @@
 namespace {
 
 const QString runtimePath = QStringLiteral("/usr/libexec/harbour-guest-panel/");
-const QString archiveName = QStringLiteral("iPhone14,7_27.2.1_24B156_Restore.ipsw");
+const QStringList models = {QStringLiteral("iPhone14,7"), QStringLiteral("iPad14,1"), QStringLiteral("Watch7,1")};
 
 bool hasLaunchd(const QDir& directory) {
     return QFileInfo(directory.filePath(QStringLiteral("root/sbin/launchd"))).isFile();
@@ -88,17 +88,22 @@ FirmwareSetup::~FirmwareSetup() {
     }
 }
 
+int FirmwareSetup::indexForModel(const QString& model) {
+    return models.indexOf(model);
+}
+
 QString FirmwareSetup::deviceModel() const {
-    return deviceIndex == 1 ? QStringLiteral("iPad14,1") : QStringLiteral("iPhone14,7");
+    return models.at(deviceIndex);
 }
 
 QString FirmwareSetup::selectedSystem() const {
     const QString prepared = preparedDirectory(directory);
     if (prepared.isEmpty()) return {};
-    // Older phone roots have no identity file. fwprep writes one for iPad.
+    // Only iPhone roots can omit the identity file.
     QFile identity(QDir(prepared).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
-    QString installedModel = QStringLiteral("iPhone14,7");
-    if (identity.open(QIODevice::ReadOnly)) {
+    QString installedModel;
+    if (!identity.exists()) installedModel = models.at(Phone);
+    else if (identity.open(QIODevice::ReadOnly)) {
         for (const auto& line : identity.readAll().split('\n'))
             if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
     }
@@ -107,11 +112,12 @@ QString FirmwareSetup::selectedSystem() const {
 
 QString FirmwareSetup::firmwareDirectory() const {
     if (!customDirectory.isEmpty()) return QDir(customDirectory).absolutePath();
-    return QDir::home().filePath(QStringLiteral("iDroid/") + deviceModel() + QStringLiteral("_27.2.1_24B156"));
+    const QString version = isWatch() ? QStringLiteral("_27.2_24S118") : QStringLiteral("_27.2.1_24B156");
+    return QDir::home().filePath(QStringLiteral("iDroid/") + deviceModel() + version);
 }
 
 void FirmwareSetup::selectDevice(int index) {
-    if (busy() || !canSelectDevice() || index < 0 || index > 1 || index == deviceIndex) return;
+    if (busy() || !canSelectDevice() || index < 0 || index >= models.size() || index == deviceIndex) return;
     deviceIndex = index;
     directory = firmwareDirectory();
     failed = paused = importing = false;
@@ -123,12 +129,16 @@ void FirmwareSetup::selectDevice(int index) {
 }
 
 QString FirmwareSetup::title() const {
-    if (deviceIndex == 1) return localized("Set up iPadOS", "初始化 iPadOS");
+    if (isWatch()) return localized("Set up watchOS", "初始化 watchOS");
+    if (deviceIndex == Pad) return localized("Set up iPadOS", "初始化 iPadOS");
     return localized("Set up iOS", "初始化 iOS");
 }
 
 QString FirmwareSetup::description() const {
-    if (deviceIndex == 1) return localized(
+    if (isWatch()) return localized(
+        "Apple Watch Series 9 (41 mm), watchOS 27.2 (24S118). Experimental. Allow 25 GB free for a 5.6 GB download and setup, or 19 GB for import. Tap the crown to go Home or drag it to scroll.",
+        "Apple Watch Series 9（41 毫米），watchOS 27.2（24S118），实验性支持。下载约 5.6 GB，含安装需预留 25 GB，导入需 19 GB。轻点表冠返回主屏幕，上下拖动可以滚动。");
+    if (deviceIndex == Pad) return localized(
         "iPad mini (6th generation), iPadOS 27.2.1. Download: 11.1 GB; allow 51 GB free (39 GB when importing). Stored separately from iPhone. Boot has not yet been verified on Sailfish.",
         "iPad mini 6，iPadOS 27.2.1。下载约 11.1 GB，需约 51 GB 可用空间（导入需约 39 GB）。与 iPhone 分开保存，尚未验证 Sailfish 上的实际启动。");
     return localized(
@@ -137,7 +147,7 @@ QString FirmwareSetup::description() const {
 }
 
 QString FirmwareSetup::status() const {
-    if (!hostSupported()) return localized("This device cannot set up iOS", "此设备无法初始化 iOS");
+    if (!hostSupported()) return localized("This device cannot run the selected system", "此设备无法运行所选系统");
     switch (phase) {
     case Phase::Checking: return localized("Checking storage…", "正在检查存储空间…");
     case Phase::Download: return localized("Downloading from Apple…", "正在从苹果下载固件…");
@@ -165,8 +175,10 @@ QString FirmwareSetup::action() const {
     if (busy()) return {};
     if (failed && !importing) return localized("Retry", "重试");
     if (!preparedDirectory(directory).isEmpty()) return localized("Start", "启动");
-    const auto archive = QDir(directory).filePath(deviceIndex == 1
-        ? QStringLiteral("iPad_Fall_2021_27.2.1_24B156_Restore.ipsw") : archiveName);
+    const QString name = isWatch() ? QStringLiteral("Watch7,1_27.2_24S118_Restore.ipsw")
+        : deviceIndex == Pad ? QStringLiteral("iPad_Fall_2021_27.2.1_24B156_Restore.ipsw")
+        : QStringLiteral("iPhone14,7_27.2.1_24B156_Restore.ipsw");
+    const auto archive = QDir(directory).filePath(name);
     if (QFileInfo(archive).isFile())
         return localized("Prepare and start", "准备并启动");
     if ((paused && !importing) || QFileInfo(archive + QStringLiteral(".part")).isFile())
@@ -285,7 +297,7 @@ void FirmwareSetup::updateFromOutput() {
 
 void FirmwareSetup::finish(int code, QProcess::ExitStatus status) {
     updateFromOutput();
-    if (code == 0 && status == QProcess::NormalExit && !preparedDirectory(directory).isEmpty()) {
+    if (code == 0 && status == QProcess::NormalExit && !selectedSystem().isEmpty()) {
         phase = Phase::Idle;
         emit changed();
         emit installed();

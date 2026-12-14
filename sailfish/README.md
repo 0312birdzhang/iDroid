@@ -2,11 +2,17 @@
 
 While iOS or iPadOS is running in the foreground, tap the floating menu to expand Home and IPA actions. Home returns to SpringBoard without an edge gesture. Drag the menu to move it; its position is remembered. The IPA picker is loaded on demand, so it does not add its Silica page to iOS startup. The menu hides while the panel is in the background, during setup, or after a guest failure. Its independent notification-layer window and restricted input region follow the design in [RooTheater-SailfishOS commit 1e1afa7](https://github.com/0312birdzhang/RooTheater-SailfishOS/commit/1e1afa71128b880aa3658ff5a0cd593f2fd0ca1c).
 
-Install the aarch64 RPM and open **iOS Panel** from the launcher. Choose **iPhone 14 / iOS** or **iPad mini 6 / iPadOS** in the setup window, then download, import, or start the selected system. The last selected model is remembered. **Download and start** fetches the selected 27.2.1 (24B156) IPSW from Apple. iPadOS preparation and launch wiring are implemented; real-image boot is not yet verified. The iPhone download is about 11.4 GB (iPad: 11.1 GB) and needs about 51 GB of available storage with the prepared system. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
+Install the aarch64 RPM and open **iOS Panel** from the launcher. Choose **iPhone 14 / iOS**, **iPad mini 6 / iPadOS**, or **Apple Watch Series 9 / watchOS** in the setup window, then download, import, or start the selected system. The last selected model is remembered. **Download and start** fetches the selected 27.2.1 (24B156) or watchOS 27.2 (24S118) IPSW from Apple. iPadOS preparation and launch wiring are implemented, while watchOS is experimental. The iPhone download is about 11.4 GB, iPad about 11.1 GB, and Watch about 5.6 GB. Setup needs about 51 GB for iPhone or iPad, and 25 GB for Watch. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
 
-Use **Import IPSW** to select an existing restore file for the same version and model. The app reads the selected archive in place and needs about 39 GB of free space for preparation. Both paths verify the IPSW, prepare the system, and open the iOS panel. The first iOS boot can take several minutes while it initializes its apps.
+Use **Import IPSW** to select an existing restore file for the same version and model. The app reads the selected archive in place and needs about 39 GB of free space for iPhone or iPad, or 19 GB for Watch. Both paths verify the IPSW, prepare the system, and open the panel. The first iOS boot can take several minutes while it initializes its apps.
 
-Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. iPad downloads and prepared files use `~/iDroid/iPad14,1_27.2.1_24B156`, with a separate kernel scratch arena. New installations publish a prepared `system/` directory there. The launcher also recognizes the earlier `root/` and `ikernel` layout.
+Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. iPad downloads use `~/iDroid/iPad14,1_27.2.1_24B156`, and Watch downloads use `~/iDroid/Watch7,1_27.2_24S118`, each with a separate kernel scratch arena. New installations publish a prepared `system/` directory there. The launcher also recognizes the earlier `root/` and `ikernel` layout.
+
+### Apple Watch Series 9 (experimental)
+
+Choose `Watch7,1` for the 41 mm model. The 352 × 430 panel has two controls on the right. Tap the upper crown for Home or drag it vertically to scroll. Hold or tap the lower side button for power. The watch follows the host battery level and reports that it is off the charger. Its Metal bundle supports watch faces on compatible GPUs. CPU rendering can show a fallback face. A full watchOS boot on Sailfish still needs device verification.
+
+### iPhone and iPad bridges
 
 On boot, the launcher installs the upstream `idroid-dns` daemon and runs `fwprep job` to register it. It handles IPv4 lookups from iOS apps through the host resolver. Existing prepared systems get the bridge on their next boot.
 
@@ -16,7 +22,7 @@ On devices with `droidcamsrc`, the panel exposes the available rear and front ca
 
 While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
 
-The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and Metal bundle from iDroid v0.7. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
+The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from iDroid v0.8. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
 While iOS is running, expand the floating menu and tap **IPA**. The native Sailfish file picker works like **Import IPSW**. Choose a storage location and select an unencrypted ARM64 `.ipa` file. The app is queued for the current system and processed by the running guest installer. Cancel to return to iOS, or follow the installation status after selecting a file. Registration does not guarantee that the app will launch.
 
@@ -65,11 +71,12 @@ To launch a prepared model directly without the selection window:
 
 ```sh
 harbour-guest-panel --device iPad14,1
+harbour-guest-panel --device Watch7,1
 harbour-guest-panel --device iPhone14,7
 ```
 
 `--firmware-dir DIR` overrides the selected model's default storage directory and
-locks the selector for that invocation. Use it with `--device MODEL` for iPad.
+locks the selector for that invocation. Use it with `--device MODEL` for iPad or Watch.
 `fwprep setup -device iPad14,1 -directory DIR -ikernel PATH` selects the same
 verified archive and upstream iPad firmware preparation profile. The default
 CLI setup model remains iPhone for compatibility. macOS is not offered yet.

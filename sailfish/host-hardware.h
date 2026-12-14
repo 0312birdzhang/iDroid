@@ -18,7 +18,7 @@ class HostHardware : public QObject {
 
 public:
     explicit HostHardware(QObject* parent = nullptr);
-    void start(const QString& socketPath);
+    void start(const QString& socketPath, bool watch);
     void stop();
     void setSensorInterval(quint32 sensor, quint32 microseconds);
     void stopSensors();
@@ -40,6 +40,7 @@ private:
     void connectBattery();
 
     QString batteryPath;
+    bool onWrist = false;
     QString powerSupply;
     QString batteryState;
     QString chargerState;

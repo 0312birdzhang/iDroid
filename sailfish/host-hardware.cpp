@@ -123,7 +123,8 @@ HostHardware::HostHardware(QObject* parent) : QObject(parent) {
     });
 }
 
-void HostHardware::start(const QString& socketPath) {
+void HostHardware::start(const QString& socketPath, bool watch) {
+    onWrist = watch;
     batteryPath = socketPath;
     powerSupply = systemBattery();
     if (!batteryPath.isEmpty()) {
@@ -182,9 +183,10 @@ void HostHardware::refreshBattery() {
     const qint64 percent = batteryLevel >= 0 && batteryLevel <= 100 ? batteryLevel : number("capacity", -1);
     if (percent < 0 || percent > 100) return;
     const int mceStatus = batteryStatus(batteryState);
-    const int status = mceStatus == 1 ? batteryStatus(read("status")) : mceStatus;
-    const bool plugged = chargerState == QStringLiteral("on")
-        || (chargerState != QStringLiteral("off") && (status == 2 || status == 4 || status == 5));
+    // Match BatteryLink.java. Reporting the host charger puts a watch in Nightstand mode.
+    const int status = onWrist ? 3 : (mceStatus == 1 ? batteryStatus(read("status")) : mceStatus);
+    const bool plugged = !onWrist && (chargerState == QStringLiteral("on")
+        || (chargerState != QStringLiteral("off") && (status == 2 || status == 4 || status == 5)));
     const qint32 current = qMin<qint64>(100000, std::abs(number("current_now", 0) / 1000));
     qint64 charge = number("charge_now", -1);
     if (charge < 0) {

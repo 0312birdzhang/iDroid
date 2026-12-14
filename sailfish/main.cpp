@@ -8,6 +8,7 @@
 #include "host-hardware.h"
 #include "home-overlay.h"
 #include "location-link.h"
+#include "watch-panel.h"
 
 #include <QBackingStore>
 #include <QCommandLineParser>
@@ -66,6 +67,7 @@ constexpr quint32 sensorMagic = 0x4e534449;
 constexpr quint32 timeMagic = 0x4d544449;
 constexpr quint32 touchMagic = 0x43544449;
 constexpr quint32 keyMagic = 0x594b4449;
+constexpr quint32 wheelMagic = 0x52434449;  // PanelLink.IDCR
 constexpr quint32 noPicturesMagic = 0x504e4449;
 constexpr int maxPanelSize = 4096;
 constexpr int mouseContact = -1;
@@ -98,14 +100,14 @@ bool sameFileContents(const QString& source, const QString& destination) {
         && input.error() == QFile::NoError && output.error() == QFile::NoError;
 }
 
-bool installGpuBundle(const QString& root) {
+bool installGpuBundle(const QString& root, bool watch) {
     const QString canonicalRoot = QFileInfo(root).canonicalFilePath();
     const QDir extensions(root + QStringLiteral("/System/Library/Extensions"));
     if (canonicalRoot.isEmpty() || !extensions.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
         return false;
 
     const QString name = QStringLiteral("reims-graphics.bundle");
-    const QDir source(gpuPath + QLatin1Char('/') + name);
+    const QDir source(gpuPath + (watch ? QStringLiteral("/watch/") : QStringLiteral("/")) + name);
     const QString destination = extensions.filePath(name);
     const QStringList members = {QStringLiteral("reims-graphics"), QStringLiteral("Info.plist"),
                                  QStringLiteral("wire-version-3"), QStringLiteral("_CodeSignature/CodeResources")};
@@ -214,7 +216,7 @@ void syncGuestTimezone(const QString& root) {
 
 class PanelWindow : public QWindow {
 public:
-    PanelWindow() : homeOverlay(this), backingStore(this), direct(this) {
+    explicit PanelWindow(bool isWatch) : watch(isWatch), homeOverlay(this), backingStore(this), direct(this) {
         setTitle(QGuiApplication::applicationDisplayName());
         setSurfaceType(QSurface::RasterSurface);
         connect(&homeOverlay, &HomeOverlay::homeRequested, this, [this] {
@@ -239,6 +241,7 @@ public:
             headerBytes = pixelBytes = 0;
             panelOn = true;
             contacts.fill(Contact());
+            watchInput.reset();
             updateLocationActivity();
             requestUpdate();
         });
@@ -269,7 +272,7 @@ public:
         connect(&guest, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
                 this, [this](int status, QProcess::ExitStatus reason) {
             if (renderer == Renderer::Stopped) return;
-            fail(localized("iOS stopped (%1).", "iOS 已退出（%1）。")
+            fail(localized("Guest system stopped (%1).", "来宾系统已退出（%1）。")
                  .arg(reason == QProcess::CrashExit ? QStringLiteral("signal") : QString::number(status)));
         });
         connect(&gpuProbe, &QTimer::timeout, this, &PanelWindow::checkGpu);
@@ -300,7 +303,7 @@ public:
 
     void start(const QString& directory, const QString& installed, RenderMode mode) {
         bootClock.start();
-        homeOverlay.setEnabled(true);
+        homeOverlay.setEnabled(!watch);
         const QDir firmwareDir(installed);
         firmware = firmwareDir.absolutePath();
         root = firmwareDir.filePath(QStringLiteral("root"));
@@ -313,7 +316,7 @@ public:
         sessionLock.reset(new QLockFile(QDir(directory).filePath(QStringLiteral(".guest-panel.lock"))));
         sessionLock->setStaleLockTime(0);
         if (!sessionLock->tryLock(0)) {
-            fail(localized("Could not lock the prepared iOS system.", "无法独占当前 iOS 系统。"));
+            fail(localized("Could not lock the prepared system.", "无法独占当前系统。"));
             return;
         }
         if (qgetenv("IDROID_IAP_IN") == "1") {
@@ -327,17 +330,19 @@ public:
                 if (!error.isEmpty()) { fail(error); return; }
             }
         }
-        // Install the bridge and register its Mach service before starting launchd.
-        const QString dnsError = prepareDaemon(root, dnsDaemon);
-        const QString ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
-        const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
-        if (!jobError.isEmpty() && qgetenv("IDROID_IAP_IN") == "1") { fail(jobError); return; }
-        if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
-        else qWarning() << "IPA installer unavailable" << ipaError << jobError;
-        if (dnsError.isEmpty())
-            qInfo("iOS DNS bridge prepared");
-        else
-            qWarning("Could not prepare the iOS DNS bridge: %s", qPrintable(dnsError));
+        // fwprep job also refreshes the watch cache. The packaged daemons target iOS.
+        QString ipaError;
+        if (!watch) {
+            const QString dnsError = prepareDaemon(root, dnsDaemon);
+            if (!dnsError.isEmpty()) qWarning() << "DNS bridge unavailable" << dnsError;
+            ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
+        }
+        const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root}, watch ? -1 : 10000);
+        if (!jobError.isEmpty() && (watch || qgetenv("IDROID_IAP_IN") == "1")) { fail(jobError); return; }
+        if (!watch) {
+            if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
+            else qWarning() << "IPA installer unavailable" << ipaError << jobError;
+        }
         const QString registryError = runFwprep({QStringLiteral("registry"), QStringLiteral("-root"), root});
         if (!registryError.isEmpty()) qWarning("Could not update the iOS hardware registry: %s", qPrintable(registryError));
         syncGuestTimezone(root);
@@ -358,8 +363,10 @@ public:
         const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
         if (!runtime.isEmpty())
             runtimeDirectory.reset(new QTemporaryDir(QDir(runtime).filePath(QStringLiteral("idroid-XXXXXX"))));
-        prepareCamera();
-        prepareLocation();
+        if (!watch) {
+            prepareCamera();
+            prepareLocation();
+        }
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
             fail(localized("Could not allocate a local display port.", "无法分配本地显示端口。"));
@@ -371,7 +378,7 @@ public:
         gpuLog = cache.filePath(QStringLiteral("gpu-host.log"));
         if (mode == RenderMode::Cpu) {
             renderer = Renderer::Cpu;
-            startup = localized("Starting iOS on the CPU…", "正在用 CPU 启动 iOS…");
+            startup = localized("Starting the system on the CPU…", "正在用 CPU 启动系统…");
             startGuest();
         } else {
             startGpu(cache.filePath(QStringLiteral("gpu")), mode == RenderMode::Auto);
@@ -447,7 +454,7 @@ private:
         // The full Metal compositor remains selectable with --renderer gpu-copy.
         appsOnlyGpu = nativeGpu && allowDirect;
         const QString executable = gpuExecutable();
-        if (!QFileInfo(executable).isExecutable() || !QDir().mkpath(workDir) || !installGpuBundle(root)) {
+        if (!QFileInfo(executable).isExecutable() || !QDir().mkpath(workDir) || !installGpuBundle(root, watch)) {
             QFile output(gpuLog);
             if (output.open(QIODevice::WriteOnly | QIODevice::Truncate))
                 output.write("Could not prepare the Vulkan renderer or the Metal bundle.\n");
@@ -479,7 +486,9 @@ private:
         }
         environment.insert(QStringLiteral("XDG_CACHE_HOME"), gpuWorkDir);
         environment.insert(QStringLiteral("TMPDIR"), gpuWorkDir);
+        if (smallWatchGpu) environment.insert(QStringLiteral("M2V_SMALL_FLOOR"), QStringLiteral("1"));
         QStringList arguments{QStringLiteral("-v"), QStringLiteral("--surface-ram"), QStringLiteral("256")};
+        if (watch) arguments << QStringLiteral("--mode") << WatchPanel::mode();
         if (!displaySocket.isEmpty()) {
             environment.insert(QStringLiteral("IDROID_DISPLAY_SOCKET"), QString::fromLatin1(displaySocket));
             environment.insert(QStringLiteral("LD_PRELOAD"), gpuPath + QStringLiteral("/libidroid_refresh.so"));
@@ -509,7 +518,7 @@ private:
             if (displaySocket.isEmpty()) gpuProbe.stop();
             else gpuProbe.setInterval(1000);
             renderer = Renderer::Gpu;
-            startup = localized("Starting iOS with the GPU…", "正在用 GPU 启动 iOS…");
+            startup = localized("Starting the system with the GPU…", "正在用 GPU 启动系统…");
             startGuest();
         } else if (gpuClock.elapsed() >= 15000) {
             gpuFailed(localized("GPU initialization timed out.", "GPU 初始化超时。"));
@@ -546,13 +555,22 @@ private:
                 launchGpu();
                 return;
             }
+            // Gpu.java gives the watch one more attempt with a CPU compositor.
+            if (watch && !smallWatchGpu && !gpuWorkDir.isEmpty()) {
+                renderer = Renderer::Stopped;
+                gpuProbe.stop();
+                stopProcess(gpuHost, 1000);
+                smallWatchGpu = appsOnlyGpu = true;
+                launchGpu();
+                return;
+            }
             renderer = Renderer::Cpu;
             gpuProbe.stop();
             stopProcess(gpuHost, 1000);
             QFile output(gpuLog);
             if (output.open(QIODevice::WriteOnly | QIODevice::Append))
                 output.write("CPU fallback: " + reason.toUtf8() + '\n');
-            startup = localized("GPU unavailable. Starting iOS on the CPU…", "GPU 不可用，正在用 CPU 启动 iOS…");
+            startup = localized("GPU unavailable. Starting on the CPU…", "GPU 不可用，正在用 CPU 启动系统…");
             startGuest();
         } else if (renderer == Renderer::Gpu) {
             fail(reason + QStringLiteral("\n") + gpuLog);
@@ -624,7 +642,7 @@ private:
             if (appsOnlyGpu) {
                 arguments << QStringLiteral("--gpu-not") << QStringLiteral("backboardd")
                           << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
-                qInfo("iOS panel: native Vulkan for applications, CPU compositor");
+                qInfo("Vulkan for applications, CPU compositor");
             }
             if (cameraSocket.isEmpty()) arguments << QStringLiteral("--gpu-not") << QStringLiteral("cameracaptured");
             arguments << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_PRECOMPILED_PIPELINES=1")
@@ -665,7 +683,7 @@ private:
         guest.setStandardOutputFile(log);
         auto boot = [this, arguments, batteryPath] {
             guest.start(kernel, arguments, QIODevice::ReadOnly);
-            hardware.start(batteryPath);
+            hardware.start(batteryPath, watch);
             requestUpdate();
         };
         if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware, boot);
@@ -748,21 +766,40 @@ private:
 
     QRectF panelRect() const {
         if (direct.active()) return direct.pictureRect();
+        if (watch) return WatchPanel(size()).screen;
         const QRectF bounds = QRectF(QPointF(), size()).adjusted(8, 8, -8, -8);
         if (frame.isNull() || bounds.isEmpty()) return {};
         const QSizeF fitted = QSizeF(frame.size()).scaled(bounds.size(), Qt::KeepAspectRatio);
         return QRectF(bounds.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
     }
 
+    void drawWatch(QPainter& painter, const WatchPanel& panel) {
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        const qreal unit = panel.crown.width() / 43;
+        const qreal rim = 12 * unit;
+        painter.setBrush(QColor(156, 160, 165));
+        painter.drawRoundedRect(panel.crown, rim, rim);
+        painter.drawRoundedRect(panel.side.adjusted(0, 0, -rim, 0), rim, rim);
+        painter.setBrush(QColor(55, 58, 63));
+        for (int i = 1; i <= 8; ++i)
+            painter.drawRect(QRectF(panel.crown.left(), panel.crown.top() + i * 8 * unit, 38 * unit, 3 * unit));
+        painter.drawRoundedRect(QRectF(panel.screen).adjusted(-rim, -rim, rim, rim), rim, rim);
+        painter.fillRect(panel.screen, Qt::black);
+    }
+
     void draw() {
         const QRect bounds(QPoint(), size());
-        direct.update(isExposed() && isVisible() && panelOn && failure.isEmpty(), bounds.adjusted(8, 8, -8, -8));
+        const WatchPanel layout(size());
+        direct.update(isExposed() && isVisible() && panelOn && failure.isEmpty(),
+                      watch ? layout.screen : bounds.adjusted(8, 8, -8, -8));
         if (!isExposed() || size().isEmpty()) return;
         backingStore.resize(size());
         backingStore.beginPaint(bounds);
         {
             QPainter painter(backingStore.paintDevice());
             painter.fillRect(bounds, Qt::black);
+            if (watch && failure.isEmpty()) drawWatch(painter, layout);
             if (!failure.isEmpty() || (frame.isNull() && !direct.active() && panelOn)) {
                 painter.setPen(Qt::white);
                 painter.drawText(bounds.adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap,
@@ -828,6 +865,20 @@ private:
     void forwardTouch(int id, TouchPhase phase, const QPointF& position) {
         const QRectF rect = panelRect();
         if (rect.isEmpty() || !failure.isEmpty()) return;
+        if (watch) {
+            float turn = 0;
+            const auto action = phase == Down ? watchInput.press(id, position, WatchPanel(size()))
+                              : phase == Move ? watchInput.move(id, position, turn) : watchInput.release(id);
+            if (action == WatchInput::Home) {
+                packet({keyMagic, 0x0c, 0x40, 1, 0});
+                packet({keyMagic, 0x0c, 0x40, 0, 0});
+            } else if (action == WatchInput::Scroll) {
+                packet({wheelMagic, floatBits(turn), 0, 0, 0});
+            } else if (action == WatchInput::PowerDown || action == WatchInput::PowerUp) {
+                packet({keyMagic, 0x0c, 0x30, action == WatchInput::PowerDown ? 1u : 0u, 0});
+            }
+            if (action != WatchInput::Pass) return;
+        }
         if (!panelOn) {
             if (phase == Down && rect.contains(position)) {
                 packet({keyMagic, 0x0c, 0x30, 1, 0});
@@ -840,7 +891,7 @@ private:
         if (slot == contacts.end()) return;
         if (phase == Down && !rect.contains(position)) return;
         qreal y = position.y();
-        if (phase == Down) {
+        if (phase == Down && !watch) {
             const qreal rim = screen()->logicalDotsPerInchY() * 5.0 / 25.4;
             if (y < rect.top() + rim) y = rect.top();
             else if (y > rect.bottom() - rim) y = rect.bottom();
@@ -852,6 +903,7 @@ private:
     }
 
     void releaseContacts() {
+        if (watchInput.reset() == WatchInput::PowerUp) packet({keyMagic, 0x0c, 0x30, 0, 0});
         for (size_t index = 0; index < contacts.size(); ++index) {
             auto& contact = contacts[index];
             if (contact.id == unusedContact) continue;
@@ -860,6 +912,8 @@ private:
         }
     }
 
+    const bool watch;
+    WatchInput watchInput;
     HomeOverlay homeOverlay;
     QBackingStore backingStore;
     QTcpSocket socket;
@@ -895,6 +949,7 @@ private:
     QString gpuLog;
     bool nativeGpu = false;
     bool appsOnlyGpu = false;
+    bool smallWatchGpu = false;
     QString gpuWorkDir;
     QByteArray displaySocket;
     qint64 gpuLogOffset = 0;
@@ -930,10 +985,10 @@ int main(int argc, char* argv[]) {
     application.setApplicationDisplayName(localized("iOS Panel", "iOS 面板"));
     QCommandLineParser options;
     options.addHelpOption();
-    const QCommandLineOption firmware(QStringLiteral("firmware-dir"), QStringLiteral("Directory for the IPSW and prepared iOS system."),
+    const QCommandLineOption firmware(QStringLiteral("firmware-dir"), QStringLiteral("Directory for the IPSW and prepared system."),
                                       QStringLiteral("directory"));
     options.addOption(firmware);
-    const QCommandLineOption device(QStringLiteral("device"), QStringLiteral("Firmware model: iPhone14,7 or iPad14,1."), QStringLiteral("model"));
+    const QCommandLineOption device(QStringLiteral("device"), QStringLiteral("Firmware model: iPhone14,7, iPad14,1 or Watch7,1."), QStringLiteral("model"));
     options.addOption(device);
     const QCommandLineOption renderer(QStringLiteral("renderer"), QStringLiteral("Renderer: auto, gpu-copy, or cpu."),
                                       QStringLiteral("mode"), QStringLiteral("auto"));
@@ -946,21 +1001,23 @@ int main(int argc, char* argv[]) {
         : mode == QStringLiteral("gpu-copy") ? RenderMode::GpuCopy : RenderMode::Auto;
     const QString model = options.isSet(device) ? options.value(device)
         : QSettings().value(QStringLiteral("firmware/device"), QStringLiteral("iPhone14,7")).toString();
-    if (model != QStringLiteral("iPhone14,7") && model != QStringLiteral("iPad14,1")) options.showHelp(EXIT_FAILURE);
-    FirmwareSetup setup(options.value(firmware), model == QStringLiteral("iPad14,1") ? 1 : 0);
+    const int index = FirmwareSetup::indexForModel(model);
+    if (index < 0) options.showHelp(EXIT_FAILURE);
+    FirmwareSetup setup(options.value(firmware), index);
     std::unique_ptr<PanelWindow> window;
     QQuickView setupView;
     auto openPanel = [&] {
         const QString directory = setup.firmwareDirectory();
         const QString installed = setup.selectedSystem();
         if (installed.isEmpty()) return false;
-        if (setupView.rootObject()) {
-            const bool enabled = setup.deviceModel() == "iPhone14,7" &&
-                setupView.rootObject()->property("carPlayEnabled").toBool();
+        if (setup.selectedDevice() != FirmwareSetup::Phone) {
+            qunsetenv("IDROID_IAP_IN");
+        } else if (setupView.rootObject()) {
+            const bool enabled = setupView.rootObject()->property("carPlayEnabled").toBool();
             if (enabled) qputenv("IDROID_IAP_IN", "1");
             else qunsetenv("IDROID_IAP_IN");
         }
-        window.reset(new PanelWindow);
+        window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
         window->start(directory, installed, rendererMode);
         return true;
