@@ -35,6 +35,8 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "ipa":
+		err = queueIPA(os.Args[2:])
 	case "install":
 		err = install(os.Args[2:])
 	case "setup":
@@ -72,6 +74,7 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]
        fwprep setup -directory DIR -ikernel PATH [-ipsw FILE]
+       fwprep ipa ROOT JOB-ID FILE.ipa
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]
        fwprep decrypt IMAGE.aea OUT

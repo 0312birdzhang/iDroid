@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
-Version:    0.7.0
+Version:    0.7.1
 Release:    1
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
@@ -22,6 +22,7 @@ Requires:   systemd
 Requires:   sailfishsilica-qt5
 Requires:   qml(Nemo.KeepAlive)
 Requires:   qml(Sailfish.Pickers)
+Requires:   qml(Qt.labs.folderlistmodel)
 Requires:   qt5-plugin-position-geoclue
 Requires:   ca-certificates
 ExclusiveArch: aarch64
@@ -55,6 +56,7 @@ install -D -m755 display-relay %{buildroot}%{_libexecdir}/%{name}/display-relay
 install -D -m755 build/sailfish-gpu/fwprep %{buildroot}%{_libexecdir}/%{name}/fwprep
 install -D -m755 build/sailfish-kernel/ikernel %{buildroot}%{_libexecdir}/%{name}/ikernel
 install -D -m644 build/sailfish-gpu/idroid-dns %{buildroot}%{_datadir}/%{name}/guest/idroid-dns
+install -D -m644 build/sailfish-gpu/idroid-installd %{buildroot}%{_datadir}/%{name}/guest/idroid-installd
 install -D -m644 build/sailfish-gpu/ISP.mediacapture %{buildroot}%{_datadir}/%{name}/guest/ISP.mediacapture
 install -D -m644 build/guest-location/idroid-gps.dylib %{buildroot}%{_datadir}/%{name}/guest/idroid-gps.dylib
 chmod 644 %{buildroot}%{_datadir}/applications/%{name}.desktop \
@@ -110,6 +112,15 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.7.1-1
+- Merge v0.7.1 and open a solid full-screen IPA list directly from the panel.
+
+* Mon Dec 14 2026 BirdZhang <0312birdzhang@gmail.com> - 0.7.0-3
+- Use an opaque IPA file chooser and reject directory selections.
+
+* Sun Dec 13 2026 BirdZhang <0312birdzhang@gmail.com> - 0.7.0-2
+- Choose local IPA files and track guest installation results.
+
 * Sun Dec 13 2026 BirdZhang <0312birdzhang@gmail.com> - 0.7.0-1
 - Merge upstream iDroid v0.7 through 591e8c9 with the Sailfish port preserved.
 

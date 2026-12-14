@@ -160,19 +160,20 @@ QString runFwprep(const QStringList& arguments) {
     return {};
 }
 
-QString prepareGuestDns(const QString& root) {
+QString prepareDaemon(const QString& root, const QString& source) {
     const QString canonicalRoot = QDir(root).canonicalPath();
     const QDir libexec(QDir(root).filePath(QStringLiteral("usr/libexec")));
     if (canonicalRoot.isEmpty() || !libexec.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
         return QStringLiteral("Cannot find usr/libexec in the guest root");
 
-    const QString destination = libexec.filePath(QStringLiteral("idroid-dns"));
-    if (!QFileInfo(destination).isExecutable() || !sameFileContents(dnsDaemon, destination)) {
-        QFile input(dnsDaemon);
+    const QString destination = libexec.filePath(QFileInfo(source).fileName());
+    if (QFileInfo(destination).isSymLink()) return QStringLiteral("Unexpected daemon link");
+    if (!QFileInfo(destination).isExecutable() || !sameFileContents(source, destination)) {
+        QFile input(source);
         if (!input.open(QIODevice::ReadOnly)) return input.errorString();
         const QByteArray bytes = input.readAll();
         if (bytes.isEmpty() || input.error() != QFile::NoError)
-            return QStringLiteral("Cannot read %1").arg(dnsDaemon);
+            return QStringLiteral("Cannot read %1").arg(source);
         QSaveFile output(destination);
         if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()
             || !output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
@@ -181,7 +182,7 @@ QString prepareGuestDns(const QString& root) {
             return output.errorString();
     }
 
-    return runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
+    return {};
 }
 
 void syncGuestTimezone(const QString& root) {
@@ -308,7 +309,11 @@ public:
             return;
         }
         // Install the bridge and register its Mach service before starting launchd.
-        const QString dnsError = prepareGuestDns(root);
+        const QString dnsError = prepareDaemon(root, dnsDaemon);
+        const QString ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
+        const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
+        if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
+        else qWarning() << "IPA installer unavailable" << ipaError << jobError;
         if (dnsError.isEmpty())
             qInfo("iOS DNS bridge prepared");
         else

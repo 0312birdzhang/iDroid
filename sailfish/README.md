@@ -16,9 +16,11 @@ On devices with `droidcamsrc`, the panel exposes the available rear and front ca
 
 While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
 
-The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and Metal bundle from iDroid v0.6. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
+The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and Metal bundle from iDroid v0.7. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
-From the repository root, stage the verified release assets and build with the Sailfish SDK.
+While iOS or iPadOS is running, tap **IPA** beside the floating Home button to list IPA files in Downloads. Use **Folders** to browse another directory. Selecting an unencrypted ARM64 `.ipa` queues its app in the current system. Return to the guest while installation continues. Reopen **IPA** to check the latest registration or rollback result. Registration does not guarantee that the app will launch.
+
+See [WSL RPM packaging](BUILDING.md) for the PowerShell build command and toolchain paths. From the repository root, stage the verified release assets and build with the Sailfish SDK.
 
 ```sh
 python3 sailfish/prepare-gpu.py

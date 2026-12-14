@@ -6,17 +6,22 @@ Item {
     id: root
     property real positionX: Math.max(0, Math.min(1, savedHomeX))
     property real positionY: Math.max(0, Math.min(1, savedHomeY))
+    property real buttonSize: Math.min(Theme.itemSizeSmall, root.width / 3, root.height)
+    property real buttonGap: Theme.paddingSmall
+    property real groupWidth: 2 * buttonSize + buttonGap
+    property real groupX: positionX * Math.max(0, root.width - groupWidth)
+    property real groupY: positionY * Math.max(0, root.height - buttonSize)
     function updateRegion() {
-        homeOverlay.setButtonRect(button.x, button.y, button.width)
+        homeOverlay.setButtonRects(groupX, groupX + buttonSize + buttonGap, groupY, buttonSize)
     }
     Component.onCompleted: updateRegion()
 
     Rectangle {
         id: button
-        width: Math.min(Theme.itemSizeSmall, root.width, root.height)
-        height: width
-        x: root.positionX * Math.max(0, root.width - width)
-        y: root.positionY * Math.max(0, root.height - height)
+        width: root.buttonSize
+        height: root.buttonSize
+        x: root.groupX
+        y: root.groupY
         radius: width / 2
         color: touch.pressed ? "#dd505050" : "#bb202020"
         border.color: "#bbffffff"
@@ -55,11 +60,33 @@ Item {
                 var dy = p.y - pressY
                 if (!moved && Math.sqrt(dx * dx + dy * dy) < Theme.paddingMedium) return
                 moved = true
-                root.positionX = Math.max(0, Math.min(1, (initialX + dx) / Math.max(1, root.width - button.width)))
+                root.positionX = Math.max(0, Math.min(1, (initialX + dx) / Math.max(1, root.width - root.groupWidth)))
                 root.positionY = Math.max(0, Math.min(1, (initialY + dy) / Math.max(1, root.height - button.height)))
             }
             onReleased: if (moved) homeOverlay.savePosition(root.positionX, root.positionY)
             onClicked: if (!moved) homeOverlay.goHome()
+        }
+    }
+
+    Rectangle {
+        id: ipaButton
+        width: root.buttonSize
+        height: width
+        x: root.groupX + root.buttonSize + root.buttonGap
+        y: root.groupY
+        radius: width / 2
+        color: ipaTouch.pressed ? "#dd505050" : "#bb202020"
+        border.color: "#bbffffff"
+        Label {
+            anchors.centerIn: parent
+            text: "IPA"
+            font.pixelSize: Math.max(10, parent.width / 4)
+            color: "white"
+        }
+        MouseArea {
+            id: ipaTouch
+            anchors.fill: parent
+            onClicked: homeOverlay.openIpaPicker()
         }
     }
 }

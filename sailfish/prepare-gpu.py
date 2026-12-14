@@ -35,6 +35,7 @@ def main():
         files = {name: apk.read("lib/arm64-v8a/" + name)
                  for name in ("libgpuhost.so", "libreims_vgpu.so", "libreims_vgpu_compile.so")}
         files["idroid-dns"] = apk.read("assets/daemons/idroid-dns")
+        files["idroid-installd"] = apk.read("assets/daemons/idroid-installd")
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")
         for name in ("reims-graphics", "Info.plist", "wire-version-3", "_CodeSignature/CodeResources"):
             path = f"{bundle}/{name}"
