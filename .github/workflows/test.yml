@@ -66,6 +66,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # the base's commit, built beside this one
+      - name: Android translations
+        run: |
+          python3 tests/android/test_translations.py
+          python3 scripts/check-translations.py
       - name: NDK
         run: |
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
