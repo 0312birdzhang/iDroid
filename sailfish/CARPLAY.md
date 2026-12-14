@@ -78,9 +78,15 @@ stage=$(mktemp -d)
 - `go test ./...` 通过。RPM 构建时间 `1797211875`，SHA-256 `5c3c1ce5f0d22f69c47be13d212c6b066cb3069333c67fea7d3f1707a8843cc1`，摘要通过，rpmlint 仍有 5 个错误和 5 个警告。包内 host SHA-256 `9aa4d21e3d5717e766b151b2103c99c14b030789d6c26cd405b760d754e89df0`，fwprep `93f51e0993e56a0d16209d2198033e5f65497cf1387cd435fd76efcb4e970822`，后者经 SDK 处理后与打包前文件不同，测试使用解包版本。
 - Jolla Phone 临时目录放入 RPM 解出的 GPU 目录内四个 `.so`、fwprep 和 `sailfish/tests/{gpu-scaler,screen-cache}.py`。普通用户执行 `python3 gpu-scaler.py`，实测 wire 3 握手成功，操作 15 对无效区间、无导出事件分别返回 `0xe00002c2`、`0xe00002d8`，操作 13 返回成功。终止测试进程记录 `quiesced (not clean)`。尚未测量真实外接屏事件和回读。执行 `python3 screen-cache.py ~/iDroid/iPhone14,7_27.2.1_24B156/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`，旧缓存副本通过迁移、重复执行、逐文件哈希回滚及截断 `.05` 拒绝测试。临时文件已清理，原缓存没有迁移标记，手机仍安装 0.7.1-1。
 
+## 2026-12-14 第五阶段 · Jolla Phone 实机启动
+
+- 安装 0.7.1-5 后在已有 24B156 系统完成屏幕缓存迁移，确认 `.05`、`.06` 备份和 v6 标记。0.7.1-6 起 iPhone 启动页有单次无线 CarPlay 开关，默认关闭。启用后先等待 ConnMan 首次异步响应，离线或 D-Bus 超时（2500 ms）也允许启动。命令行直接启动用 `IDROID_IAP_IN=1 harbour-guest-panel --device iPhone14,7`。先退出已有面板。
+- 临时加 `IDROID_WIFI_TRACE=1` 后检查 `~/.cache/harbour-guest-panel/systems/*/ikernel.log` 的 `wifi-ioctl`。0.7.1-6 上 wifid 的 en0 GET1 成功，但 GET103 返回 2。0.7.1-7 从 ConnMan 获取 BSSID、频率和安全类型，从 `/proc/net/wireless` 读取对应接口的信号强度，补充一条已关联接入点记录及空的 RSN 区。没有有效测量时保留基础快照，不生成邻近网络。真机快照 192 字节，GET103 连续四次 `daemon=1 err=0`。强制停止服务可留下旧快照，18 秒后过期，下一次启动会清除。0.7.1-6 一次诊断启动发生 backboardd 断点及 SpringBoard 重启，未确定原因，日常关闭诊断。
+- 0.7.1-7 aarch64，构建时间 `1797214095`，RPM SHA-256 `04b406b58304776f1075d5e134f944f4db7233f6f725b7305990ba02b5a3dc0f`。rpmlint 仍有 5 个错误和 5 个警告。上传摘要、rpm -V、运行进程与安装文件哈希核对通过。无诊断启动使用临时用户服务 `idroid-car7`，可用 `systemctl --user stop idroid-car7` 结束。本机 SpringBoard、backboardd、wifid、bluetoothd、accessoryd、carkitd、AVC 子进程运行，BlueZ hci1 已发布 iAP UUID。未连接接收端，尚无投屏和触控结果。
+
 ## 下一阶段
 
-1. 在 Jolla Phone 验证断线状态和 iOS en0。检查冷启动时序。
+1. 验证 Wi-Fi 断线、恢复和 iOS 设置页显示，排查偶发 backboardd 断点。
 2. 使用已配对 WinPlay 验证真实 NewConnection、RFCOMM 密钥长度可读性、iOS bluetoothd 协商及断开重连。
 3. 验证真实 Guest VT 桥回调和外接屏共享事件的 ready、回读、release 顺序。带负载复测强制关键帧耗时。
 4. 验证 v0.7 bundle 在真实 CarPlay 会话下的 IOSurface 监听器回调及显示器断开后的清理。

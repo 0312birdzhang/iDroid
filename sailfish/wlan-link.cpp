@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wlan-link.h"
 #include <QtDBus>
+#include <QFile>
+#include <QRegularExpression>
 #include <QNetworkInterface>
 #include <QSaveFile>
 #include <QtEndian>
+
+// Wireless Extensions reports dBm either signed or wrapped in an unsigned byte.
+static int signalLevel(const QString& iface) {
+    QFile file("/proc/net/wireless");
+    if (!file.open(QIODevice::ReadOnly)) return 0;
+    for (const auto& line : file.readAll().split('\n')) {
+        auto fields = line.simplified().split(' ');
+        if (fields.size() < 4 || fields[0] != iface.toUtf8() + ':') continue;
+        auto value = fields[3];
+        if (value.endsWith('.')) value.chop(1);
+        int level = value.toInt();
+        if (level >= 130 && level <= 255) level -= 256;
+        if (level > -127 && level < 0) return level;
+    }
+    return 0;
+}
 
 // WIF1 layout in kernel/wlan_state.h. Leave unknown radio measurements unset.
 QByteArray WlanLink::snapshot(const QVariantMap& service) {
@@ -27,7 +45,27 @@ QByteArray WlanLink::snapshot(const QVariantMap& service) {
     auto bytes = reinterpret_cast<uchar*>(data.data());
     qToBigEndian<quint32>(iface.index(), bytes + 52);
     qToBigEndian<quint32>(ip.toIPv4Address(), bytes + 56);
-    return data;
+    const auto address = service.value("BSSID").toString();
+    static const QRegularExpression mac("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$");
+    if (!mac.match(address).hasMatch()) return data;
+    const auto bssid = QByteArray::fromHex(address.toLatin1());
+    if ((bssid.at(0) & 1) || bssid == QByteArray(6, 0) || bssid == QByteArray::fromHex("020000000000")) return data;
+    data.replace(38, 6, bssid);
+    const auto frequency = service.value("Frequency").toUInt();
+    if (frequency < 2400 || frequency > 7125) return data;
+    const int level = signalLevel(iface.name());
+    bytes = reinterpret_cast<uchar*>(data.data());
+    qToBigEndian<quint32>(frequency, bytes + 44);
+    if (!level) return data;
+    qToBigEndian<quint32>(quint32(level), bytes + 48);
+    // CURRENT_NETWORK matches the associated BSS against a WIF1 scan row.
+    // No inferred neighbours or fabricated RSN information elements.
+    const auto security = service.value("Security").toStringList();
+    const quint32 kind = security.contains("none") ? 0 : security.contains("sae") ? 2 :
+                         security.contains("psk") ? 1 : 3;
+    auto row = data;
+    qToBigEndian<quint32>(kind, reinterpret_cast<uchar*>(row.data()) + 60);
+    return data + row + QByteArray(64, 0);
 }
 
 void WlanLink::refresh() {
@@ -55,11 +93,16 @@ void WlanLink::refresh() {
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
             file.write(data) != data.size() || !file.commit()) qWarning("Cannot publish guest Wi-Fi state");
+        // Even an offline reply or the 2.5 s D-Bus timeout must allow boot.
+        std::function<void()> ready;
+        ready.swap(firstReply);
+        if (ready) ready();
     });
 }
 
-void WlanLink::start(const QString& firmware) {
+void WlanLink::start(const QString& firmware, std::function<void()> ready) {
     stop();
+    firstReply.swap(ready);
     path = firmware + "/wlan-state";
     QFile::remove(path);
     connect(&timer, &QTimer::timeout, this, &WlanLink::refresh, Qt::UniqueConnection);
@@ -68,6 +111,7 @@ void WlanLink::start(const QString& firmware) {
 }
 
 void WlanLink::stop() {
+    firstReply = {};
     ++generation;
     timer.stop();
     if (!path.isEmpty()) QFile::remove(path);

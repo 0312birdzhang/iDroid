@@ -39,6 +39,6 @@ int main(int argc, char** argv) {
     auto data = state.readAll();
     wlan.stop();
     radio.stop();
-    if (data.size() != 64 || !data.startsWith("WIF1") || !data.at(4) || state.exists()) return 7;
+    if ((data.size() != 64 && data.size() != 192) || !data.startsWith("WIF1") || !data.at(4) || state.exists()) return 7;
     qInfo("Connected WIF1 and cleanup passed");
 }

@@ -30,6 +30,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QQuickView>
 #include <QSaveFile>
 #include <QScreen>
@@ -632,7 +633,6 @@ private:
         } else {
             arguments << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
         }
-        arguments << QStringLiteral("/sbin/launchd");
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("IDROID_PANEL_BIND"), QStringLiteral("127.0.0.1"));
         environment.insert(QStringLiteral("IDROID_NETWORK_INTERFACE"), QStringLiteral("usb-ethernet"));
@@ -642,7 +642,10 @@ private:
             environment.remove("IDROID_IAP_IN");
             qWarning("BlueZ radio unavailable");
         }
-        if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware);
+        if (environment.value("IDROID_WIFI") == "1" && qgetenv("IDROID_WIFI_TRACE") == "1") {
+            arguments << "--log" << "missing" << "--only" << "wifid";
+        }
+        arguments << QStringLiteral("/sbin/launchd");
         if (environment.value("IDROID_IAP_IN") == "1" && !environment.contains("IDROID_AVC")) {
             const QString endpoint = QStringLiteral("idroid.avc.") + QUuid::createUuid().toString();
             avc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -658,9 +661,13 @@ private:
         guest.setWorkingDirectory(firmware);
         guest.setProcessChannelMode(QProcess::MergedChannels);
         guest.setStandardOutputFile(log);
-        guest.start(kernel, arguments, QIODevice::ReadOnly);
-        hardware.start(batteryPath);
-        requestUpdate();
+        auto boot = [this, arguments, batteryPath] {
+            guest.start(kernel, arguments, QIODevice::ReadOnly);
+            hardware.start(batteryPath);
+            requestUpdate();
+        };
+        if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware, boot);
+        else boot();
     }
 
     void fail(const QString& message) {
@@ -934,6 +941,7 @@ int main(int argc, char* argv[]) {
     if (model != QStringLiteral("iPhone14,7") && model != QStringLiteral("iPad14,1")) options.showHelp(EXIT_FAILURE);
     FirmwareSetup setup(options.value(firmware), model == QStringLiteral("iPad14,1") ? 1 : 0);
     std::unique_ptr<PanelWindow> window;
+    QQuickView setupView;
     auto openPanel = [&] {
         const QString directory = setup.firmwareDirectory();
         const QString installed = preparedDirectory(directory);
@@ -945,6 +953,12 @@ int main(int argc, char* argv[]) {
                 if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
         }
         if (installedModel != setup.deviceModel()) return false;
+        if (setupView.rootObject()) {
+            const bool enabled = installedModel == "iPhone14,7" &&
+                setupView.rootObject()->property("carPlayEnabled").toBool();
+            if (enabled) qputenv("IDROID_IAP_IN", "1");
+            else qunsetenv("IDROID_IAP_IN");
+        }
         window.reset(new PanelWindow);
         window->showFullScreen();
         window->start(directory, installed, rendererMode);
@@ -953,7 +967,11 @@ int main(int argc, char* argv[]) {
     if (options.isSet(device) && openPanel()) return application.exec();
     if (!setup.hostSupported()) qWarning().noquote() << setup.detail();
     // Silica's ApplicationWindow is a QQuickItem and needs a view to show it.
-    QQuickView setupView;
+    setupView.rootContext()->setContextProperty("carPlayDefault", qgetenv("IDROID_IAP_IN") == "1");
+    setupView.rootContext()->setContextProperty("carPlayTitle", localized("Wireless CarPlay (experimental)", "无线 CarPlay（实验性）"));
+    setupView.rootContext()->setContextProperty("carPlayHint", localized(
+        "For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.",
+        "本次启动使用蓝牙和当前 Wi-Fi 网络。首次开启会更新 iOS 显示缓存并保留备份。"));
     setupView.setTitle(application.applicationDisplayName());
     setupView.setResizeMode(QQuickView::SizeRootObjectToView);
     setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);

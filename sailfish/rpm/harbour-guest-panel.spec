@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.7.1
-Release:    5
+Release:    7
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -112,6 +112,12 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.7.1-7
+- Publish the connected BSS for guest CURRENT_NETWORK queries.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-6
+- Add per-boot wireless CarPlay selection and prime Wi-Fi before launchd.
+
 * Mon Dec 14 2026 iOS Panel - 0.7.1-5
 - Build the Android GPU host with external display scaler support.
 
