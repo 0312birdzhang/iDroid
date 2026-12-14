@@ -111,3 +111,9 @@ stage=$(mktemp -d)
 - 再次合并 `origin/main` 至 `v0.7.1-40-g184e10e`（`4b26ca4`）。保留 Sailfish 的 ConnMan 快照及上游 Android Wi-Fi socket。ARM64 内核、GPU host 和 fwprep 已重建，Go 测试通过。
 - Release 13 真机出现 Wayland 消息 4180 字节超过 4096 的错误。Release 14 将圆形按钮的输入区域改为各自的外接矩形。独立 QML 测试覆盖展开、收起、取消、再次打开和模拟选择，未安装真实 IPA。
 - Jolla Phone 已安装 `0.7.1-14`，RPM SHA-256 `f9df86fd68e382812d5a074b30f6c3c5b198b8033338d671889eb9f1c7446343`。关闭 CarPlay 的一次启动从 PanelWindow::start 到收帧 7109 ms，绘制 7216 ms。未测桌面可操作时间。仍需手动确认触摸、遮挡效果和实际安装，以及合并后的 CarPlay 回归。
+
+## IPA 页面背景回归验证（0.7.1-15）
+
+在 Jolla Phone 上用 qmlscene 单独加载 IpaPicker.qml，分别在打开文件列表、模拟选择后返回状态页时调用 `grabToImage`。1032 × 2272 图像中，Release 14 两页完全透明的像素分别为 2285697 和 2246976。Release 15 在页面栈下绘制实色背景，同时设置两页的 `backgroundColor`，两张图的 alpha 范围均为 255–255。取消、重新打开和模拟选择通过。未安装真实 IPA。
+
+手机已安装 0.7.1-15，RPM SHA-256 为 `1be3a4f413a1a1ebc202a600ea822f6aaaa9030985f72f6413f06d182dd23b6c`，`rpm -V` 通过。保留原来的 Release 14 进程。锁屏时系统截图全黑，仍需重新启动应用后在 iOS 设置页上确认最终合成效果。
