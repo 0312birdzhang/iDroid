@@ -2,6 +2,7 @@
 
 #include "camera-link.h"
 #include "wlan-link.h"
+#include "radio-link.h"
 #include "direct-display.h"
 #include "firmware-setup.h"
 #include "host-hardware.h"
@@ -286,6 +287,7 @@ public:
         gpuProbe.stop();
         retry.stop();
         stopProcess(guest, 1000);
+        radio.stop();
         wlan.stop();
         cameraThread.quit();
         cameraThread.wait();
@@ -622,7 +624,11 @@ private:
         environment.insert(QStringLiteral("IDROID_NETWORK_INTERFACE"), QStringLiteral("usb-ethernet"));
         if (!cameraSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_CAMERA_SOCKET"), cameraSocket);
         if (!locationSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_GPS_SOCKET"), locationSocket);
-        if (qgetenv("IDROID_WIFI") == "1") wlan.start(firmware);
+        if (qgetenv("IDROID_IAP_IN") == "1" && !radio.start(environment)) {
+            environment.remove("IDROID_IAP_IN");
+            qWarning("BlueZ radio unavailable");
+        }
+        if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware);
         guest.setProcessEnvironment(environment);
         guest.setWorkingDirectory(firmware);
         guest.setProcessChannelMode(QProcess::MergedChannels);
@@ -643,6 +649,7 @@ private:
         retry.stop();
         socket.abort();
         stopProcess(guest, 1000);
+        radio.stop();
         wlan.stop();
         cameraThread.quit();
         stopProcess(gpuHost, 3000);
@@ -823,6 +830,7 @@ private:
     QString locationSocket;
     HostHardware hardware;
     LocationLink location;
+    RadioLink radio;
     WlanLink wlan;
     QProcess guest;
     QProcess gpuHost;

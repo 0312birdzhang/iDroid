@@ -17,10 +17,32 @@ g++ -std=c++17 -fPIC sailfish/tests/wlan-state.cpp sailfish/wlan-link.cpp $(pkg-
 build/test-wlan
 ```
 
+## 2026-12-14 第二阶段 · BlueZ 入站 iAP
+
+`0.7.1-3` 默认关闭蓝牙桥。启动面板前设置 `IDROID_IAP_IN=1`，面板选择首个有有效本机地址的 BlueZ 适配器，设置 `IDROID_BT_CONTROLLER=panel`、`IDROID_PAIRED_PHONE`，同步开启 ConnMan，并在未指定时使用 WinPlay 1.3.2 的显示器 UUID。多适配器选择、扫描和主动连接未实现。先在 Sailfish 中配对 Windows 并接入同一局域网。
+
+- `radio-link.cpp` 接受同 UID 控制器的命令 13，通过 BlueZ Profile1 注册手机端服务。只接受 BlueZ 传入、已连接且已配对的设备，要求 RFCOMM 报告至少 MEDIUM 和 7 至 16 字节密钥长度。无法读取有效长度时拒绝连接。虚拟 HCI 标识只在本次连接内有效。
+- `iap-mux.cpp` 参照本仓库 Android 的 IapSdp 和 IncomingRfcomm，向 Guest 查询 SDP，建立双向 RFCOMM，处理 MTU、流控、队列上限和断开。iAP 内容由两端处理。
+- JollaPhone2026 的 BlueZ 5.88 在 `hci1`。独立 ARM64 程序使用最终 RPM 构建目录内的对象文件，模拟内核控制器，两轮注册、分段命令、断开与重连通过。实查适配器 UUID 包含 `00000000-deca-fade-deca-deafdecacafe`，退出后消失。真实 ConnMan 返回的在线 Wi-Fi 生成 64 字节 WIF1，退出后删除。未启动 Guest，未替换手机上的 `0.7.1-1`。
+- `build/sailfish-panel/harbour-guest-panel-0.7.1-3.aarch64.rpm` SHA-256 `f3168e89d2cdd9ca2ddf71d82ef8111fc15eb012c0098b718b89bb805625d5af`。摘要校验和面板字符串检查通过，rpmlint 仍有 5 个错误和 5 个警告。
+
+WSL 仓库根目录运行模拟测试，覆盖 SDP、复合信令、早到数据、双向传输、信用流控、错误校验码、断开及队列溢出。
+
+```sh
+g++ -std=c++11 -fPIC -fsanitize=address,undefined sailfish/tests/iap-mux.cpp sailfish/iap-mux.cpp $(pkg-config --cflags --libs Qt5Core) -o build/test-iap
+build/test-iap
+```
+
+打包后在 SDK chroot 加载 `/home/pc/.hadk.env`，进入 `build/sailfish-panel/stage.txt` 指向的目录，执行下面命令。将 `radio-device` 放在手机临时目录，面板未启用蓝牙桥时以普通用户运行 `QT_LOGGING_TO_CONSOLE=1 ./radio-device`，返回码 0 表示通过，随后清理测试程序。测试期间会短暂发布蓝牙服务。
+
+```sh
+sb2 -t SailfishOS-latest-aarch64 -m sdk-build g++ -std=c++11 -fPIC -pie -I/usr/include/qt5 -I/usr/include/qt5/QtCore -I/usr/include/qt5/QtNetwork -I/usr/include/qt5/QtDBus sailfish/tests/radio-device.cpp radio-link.o moc_radio-link.o wlan-link.o iap-mux.o -lQt5DBus -lQt5Network -lQt5Core -o radio-device
+```
+
 ## 下一阶段
 
-1. 在 Jolla Phone 验证 ConnMan 的字段、断线状态和 iOS en0。检查冷启动时序。
-2. 对接 `kernel/bluetooth.cpp` 的 `panel_radio()` 与 BlueZ RFCOMM，对照 `IncomingIap.java` 验证已配对 WinPlay 的入站连接及断开清理。
+1. 在 Jolla Phone 验证断线状态和 iOS en0。检查冷启动时序。
+2. 使用已配对 WinPlay 验证真实 NewConnection、RFCOMM 密钥长度可读性、iOS bluetoothd 协商及断开重连。
 3. 通过 `kernel/avc_protocol.h` 接入 droidmedia。验证 NV12、时间戳、关键帧、SPS/PPS。旧系统还需评估屏幕缓存更新与回滚。
 4. 重建 GPU host 和对应 bundle。当前开发包沿用 v0.7 APK GPU 资源，缺少新 `kScalerSurfaceLock` 操作，不能用于确认外接屏出图。
 5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
