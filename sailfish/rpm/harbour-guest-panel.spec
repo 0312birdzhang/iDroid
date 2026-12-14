@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.7.1
-Release:    7
+Release:    9
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -112,6 +112,12 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.7.1-9
+- Verify RFCOMM encryption size on the same Bluetooth link via L2CAP.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-8
+- Exercise the connected Wi-Fi BSS snapshot through the guest current-network query.
+
 * Mon Dec 14 2026 iOS Panel - 0.7.1-7
 - Publish the connected BSS for guest CURRENT_NETWORK queries.
 

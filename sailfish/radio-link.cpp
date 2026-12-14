@@ -2,6 +2,8 @@
 #include "radio-link.h"
 #include <algorithm>
 #include <fcntl.h>
+#include <poll.h>
+#include <QtEndian>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -140,40 +142,96 @@ void RadioLink::RequestDisconnection(const QDBusObjectPath& device) {
     if (fromBluez() && device.path() == devicePath) disconnectPeer();
 }
 
+namespace {
+// Linux Bluetooth UAPI (BlueZ bluetooth.h, rfcomm.h, l2cap.h). Linux 6.12
+// returns zero key_size for RFCOMM. Query the same BR/EDR link via SDP.
+struct RfAddress { quint16 family; uchar mac[6], channel; };
+struct L2Address { quint16 family, psm; uchar mac[6]; quint16 cid; uchar type; };
+struct LinkInfo { quint16 handle; uchar deviceClass[3]; };
+struct Security { uchar level, keySize; };
+
+int linkKeySize(int rf, const QByteArray& peer) {
+    RfAddress local{}, remote{};
+    socklen_t n = sizeof local;
+    if (getsockname(rf, reinterpret_cast<sockaddr*>(&local), &n) || n < 8 || local.family != AF_BLUETOOTH) return 0;
+    n = sizeof remote;
+    if (getpeername(rf, reinterpret_cast<sockaddr*>(&remote), &n) || n < 8 || remote.family != AF_BLUETOOTH ||
+        peer.size() != 6 || memcmp(remote.mac, peer.constData(), 6)) return 0;
+    const int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    struct Close { int fd; ~Close() { ::close(fd); } } cleanup{fd};
+    L2Address addr{};
+    addr.family = AF_BLUETOOTH;
+    memcpy(addr.mac, local.mac, 6);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr)) return 0;
+    memcpy(addr.mac, remote.mac, 6);
+    addr.psm = qToLittleEndian<quint16>(1);
+    if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr)) {
+        pollfd pending{fd, POLLOUT, 0};
+        if (errno != EINPROGRESS || poll(&pending, 1, 450) != 1 || pending.revents != POLLOUT) return 0;
+        int error = 0;
+        n = sizeof error;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &n) || error) return 0;
+    }
+    LinkInfo a{}, b{};
+    Security sec{};
+    n = sizeof a;
+    if (getsockopt(rf, 18, 2, &a, &n) || n < 2) return 0; // RFCOMM_CONNINFO
+    n = sizeof b;
+    if (getsockopt(fd, 6, 2, &b, &n) || n < 2 || a.handle != b.handle) return 0; // L2CAP_CONNINFO
+    n = sizeof sec;
+    if (getsockopt(fd, 274, 4, &sec, &n) || n != sizeof sec || sec.level < 2) return 0;
+    return sec.keySize;
+}
+}
+
 bool RadioLink::secure() {
     // Linux Bluetooth UAPI SOL_BLUETOOTH / BT_SECURITY, level >= MEDIUM.
-    struct { quint8 level, keySize; } security{};
+    Security security{};
     socklen_t size = sizeof security;
-    if (rf < 0 || getsockopt(rf, 274, 4, &security, &size) || security.level < 2 ||
-        security.keySize < 7 || security.keySize > 16) return false;
+    securityLevel = keySize = securityError = 0;
+    if (rf < 0) return false;
+    if (getsockopt(rf, 274, 4, &security, &size)) {
+        securityError = errno;
+        return false;
+    }
+    securityLevel = security.level;
     keySize = security.keySize;
-    return true;
+    if (size == sizeof security && securityLevel >= 2 && !keySize) keySize = linkKeySize(rf, peer);
+    return securityLevel >= 2 && keySize >= 7 && keySize <= 16;
 }
 
 void RadioLink::NewConnection(const QDBusObjectPath& device, const QDBusUnixFileDescriptor& socket,
                               const QVariantMap&) {
     if (!fromBluez()) return;
+    qInfo("BlueZ iAP RFCOMM NewConnection received");
     if (!registered || !controller || rf >= 0 || !device.path().startsWith(adapter + "/dev_") || !socket.isValid()) {
+        qWarning("BlueZ iAP RFCOMM rejected: profile or peer state unavailable");
         sendErrorReply("org.bluez.Error.Rejected", "Unavailable");
         return;
     }
     auto props = properties(device.path(), "org.bluez.Device1");
     auto mac = address(props);
     if (!props.value("Paired").toBool() || !props.value("Connected").toBool() || mac.isEmpty()) {
+        qWarning("BlueZ iAP RFCOMM rejected: paired device state is incomplete");
         sendErrorReply("org.bluez.Error.Rejected", "Paired connection required");
         return;
     }
+    peer = QByteArray::fromHex(mac);
+    std::reverse(peer.begin(), peer.end());
     rf = fcntl(socket.fileDescriptor(), F_DUPFD_CLOEXEC, 0);
     if (!secure()) {
         if (rf >= 0) ::close(rf);
         rf = -1;
-        qWarning("Cannot verify RFCOMM security level and key size");
+        peer.clear();
+        qWarning("BlueZ iAP RFCOMM rejected: security probe errno=%d level=%d key_size=%d",
+                 securityError, securityLevel, keySize);
         sendErrorReply("org.bluez.Error.Rejected", "Cannot verify RFCOMM security");
         return;
     }
+    receivedBytes = guestPackets = 0;
+    qInfo("BlueZ iAP RFCOMM accepted: security level=%d key_size=%d", securityLevel, keySize);
     devicePath = device.path();
-    peer = QByteArray::fromHex(mac);
-    std::reverse(peer.begin(), peer.end());
     reader = new QSocketNotifier(rf, QSocketNotifier::Read, this);
     writer = new QSocketNotifier(rf, QSocketNotifier::Write, this);
     writer->setEnabled(false);
@@ -182,6 +240,7 @@ void RadioLink::NewConnection(const QDBusObjectPath& device, const QDBusUnixFile
         int n = recv(rf, data, sizeof data, MSG_DONTWAIT);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
         if (n <= 0) { disconnectPeer(); return; }
+        receivedBytes += static_cast<quint64>(n);
         mux.data(QByteArray(data,n));
         drain();
     });
@@ -193,6 +252,9 @@ void RadioLink::NewConnection(const QDBusObjectPath& device, const QDBusUnixFile
 
 void RadioLink::disconnectPeer(int reason) {
     if (rf < 0) return;
+    qInfo("BlueZ iAP RFCOMM closed: accepted=%d reason=%d rx_bytes=%llu guest_packets=%llu mux_state=%d",
+          accepted, reason, static_cast<unsigned long long>(receivedBytes),
+          static_cast<unsigned long long>(guestPackets), mux.phase());
     timeout.stop();
     for (auto notifier : {reader, writer}) {
         notifier->setEnabled(false);
@@ -257,6 +319,7 @@ void RadioLink::readCommands() {
             send(hex("04030b000100") + peer + hex("0100") + hex("04590500010001") + char(keySize));
             drain();
         } else if (accepted && (op == 11 || op == 12)) {
+            ++guestPackets;
             mux.receive(body);
             drain();
         } else if (accepted && op == 10) {

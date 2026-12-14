@@ -49,3 +49,13 @@ sha256sum "$pkg"
 ```
 
 手机上先核对上传文件的 SHA-256。安装后执行 `rpm -q harbour-guest-panel` 和 `rpm -V harbour-guest-panel`。QML 编入主程序，已经运行的旧进程需要退出后重开。升级前保存来宾系统中的工作。
+
+## 验证 CarPlay Wi-Fi 快照
+
+在 WSL 仓库根目录运行下面的测试。它用假的 ConnMan 属性和回环 IPv4 组装一个关联 BSS，再把快照交给内核的 WIF1 解码器和 `CURRENT_NETWORK` 查询，覆盖 RSSI 有符号值及 8 位回绕表示。它不会连接 Sailfish D-Bus，也不验证真实蓝牙或 CarPlay 接收端。
+
+```bash
+g++ -std=c++17 -fPIC sailfish/tests/wlan-state.cpp sailfish/wlan-link.cpp \
+  $(pkg-config --cflags --libs Qt5Network Qt5DBus) -o build/test-wlan
+build/test-wlan
+```

@@ -9,6 +9,7 @@ public:
     void start(const QString& firmware, std::function<void()> ready = {});
     void stop();
     static QByteArray snapshot(const QVariantMap& service);
+    static QByteArray snapshot(const QVariantMap& service, const QByteArray& wirelessState);
 private:
     std::function<void()> firstReply;
     void refresh();

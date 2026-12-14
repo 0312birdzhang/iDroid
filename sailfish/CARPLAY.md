@@ -86,8 +86,14 @@ stage=$(mktemp -d)
 
 ## 下一阶段
 
-1. 验证 Wi-Fi 断线、恢复和 iOS 设置页显示，排查偶发 backboardd 断点。
-2. 使用已配对 WinPlay 验证真实 NewConnection、RFCOMM 密钥长度可读性、iOS bluetoothd 协商及断开重连。
+1. 在有效 WinPlay 接收会话下验证 BlueZ `NewConnection`、RFCOMM 安全等级与密钥长度、iOS `bluetoothd` 协商及断开重连。当前 Windows 已安装并运行 WinPlay 1.3.2，但未启动接收会话，蓝牙配对状态不代表已建立 iAP 或投屏。
+2. 在 Jolla Phone 验证 Wi-Fi 断线、恢复和 iOS 设置页显示，排查曾出现的 backboardd 断点。
 3. 验证真实 Guest VT 桥回调和外接屏共享事件的 ready、回读、release 顺序。带负载复测强制关键帧耗时。
 4. 验证 v0.7 bundle 在真实 CarPlay 会话下的 IOSurface 监听器回调及显示器断开后的清理。
 5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
+
+## 2026-12-14 第六阶段 · 关联 Wi-Fi BSS 与 Guest 查询闭环
+
+- `WlanLink::snapshot` 可接收 `/proc/net/wireless` 内容供离线测试。正常运行仍从系统文件读取。新增 WSL 主机测试用隔离回环地址和固定 ConnMan 属性生成一条关联 BSS，并验证 WIF1 读取、扫描项解码、CURRENT_NETWORK 查询、频率、RSSI、安全类型，以及有符号和 8 位回绕 RSSI。无效多播 BSSID 不会输出扫描行。
+- 完整命令见 [BUILDING.md](BUILDING.md)。测试通过。它覆盖 Sailfish 快照到 guest 查询的纯数据路径，不能代替手机 ConnMan 实测、WinPlay Bluetooth 握手或画面输入验收。
+- 本轮本机检测到 WinPlay 1.3.2 正在运行，电脑局域网地址与 Jolla Phone 同属 `192.168.3.0/24`。WinPlay 当前未监听接收端口，也未观察到与手机建立的会话。蓝牙中存在 Windows 配对且 ACL 已连接的记录，但尚无应用层 iAP 证据。

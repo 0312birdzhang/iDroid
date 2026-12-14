@@ -11,6 +11,7 @@ public:
     void data(const QByteArray& bytes);
     bool ready() const { return state == Open; }
     bool closed() const { return state == Closed; }
+    int phase() const { return static_cast<int>(state); }
     QByteArray events, output;
 private:
     enum State { Connecting, Configuring, Query, Mux, Parameters, Channel, Open, Closed } state = Connecting;

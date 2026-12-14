@@ -8,10 +8,8 @@
 #include <QtEndian>
 
 // Wireless Extensions reports dBm either signed or wrapped in an unsigned byte.
-static int signalLevel(const QString& iface) {
-    QFile file("/proc/net/wireless");
-    if (!file.open(QIODevice::ReadOnly)) return 0;
-    for (const auto& line : file.readAll().split('\n')) {
+static int signalLevel(const QString& iface, const QByteArray& wirelessState) {
+    for (const auto& line : wirelessState.split('\n')) {
         auto fields = line.simplified().split(' ');
         if (fields.size() < 4 || fields[0] != iface.toUtf8() + ':') continue;
         auto value = fields[3];
@@ -25,6 +23,11 @@ static int signalLevel(const QString& iface) {
 
 // WIF1 layout in kernel/wlan_state.h. Leave unknown radio measurements unset.
 QByteArray WlanLink::snapshot(const QVariantMap& service) {
+    QFile file("/proc/net/wireless");
+    return snapshot(service, file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray());
+}
+
+QByteArray WlanLink::snapshot(const QVariantMap& service, const QByteArray& wirelessState) {
     QByteArray data(64, '\0');
     data.replace(0, 4, "WIF1");
     const QString state = service.value("State").toString();
@@ -53,7 +56,7 @@ QByteArray WlanLink::snapshot(const QVariantMap& service) {
     data.replace(38, 6, bssid);
     const auto frequency = service.value("Frequency").toUInt();
     if (frequency < 2400 || frequency > 7125) return data;
-    const int level = signalLevel(iface.name());
+    const int level = signalLevel(iface.name(), wirelessState);
     bytes = reinterpret_cast<uchar*>(data.data());
     qToBigEndian<quint32>(frequency, bytes + 44);
     if (!level) return data;

@@ -26,7 +26,8 @@ private:
     void disconnectPeer(int reason = 19);
     void reset();
     bool secure();
-    int server = -1, rf = -1, keySize = 0;
+    int server = -1, rf = -1, keySize = 0, securityLevel = 0, securityError = 0;
+    quint64 receivedBytes = 0, guestPackets = 0;
     QSocketNotifier *listener = nullptr, *reader = nullptr, *writer = nullptr;
     QLocalSocket* controller = nullptr;
     QTimer timeout;
