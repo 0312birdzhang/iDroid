@@ -39,6 +39,7 @@
 #include "log.h"
 #include "proc.h"
 #include "torch.h"
+#include "wifi.h"
 #include "memobj.h"
 #include "network_link.h"
 #include "tcp_info.h"
@@ -567,6 +568,7 @@ void handle_message(CtlSocket& s, const uint8_t* data, size_t len) {
 }
 
 }  // namespace ntstat
+}  // namespace
 
 // Local datagram sockets. Darwin puts a datagram straight into its receiver's buffer: where
 // that is full, the send fails at once with ENOBUFS, blocking socket or not (the datagram is
@@ -576,10 +578,12 @@ void handle_message(CtlSocket& s, const uint8_t* data, size_t len) {
 bool local_dgram(int fd) {
   int v = 0;
   socklen_t n = sizeof v;
-  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &v, &n) != 0 || v != AF_UNIX) return false;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &v, &n) != 0 || v != SOCK_DGRAM) return false;
   n = sizeof v;
-  return getsockopt(fd, SOL_SOCKET, SO_TYPE, &v, &n) == 0 && v == SOCK_DGRAM;
+  return getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &v, &n) == 0 && v == AF_UNIX;
 }
+
+namespace {
 
 // A send's result: a full local datagram receiver is ENOBUFS (local_dgram()).
 Sys sent(bool dgram, long r) {
@@ -1317,6 +1321,13 @@ Sys open_socket(int domain, int type, int protocol) {
       }
       wifi_peer[pair[0]] = -peer;
       return Sys::ok(pair[0]);
+    }
+    if (wifi::enabled()) {
+      int fd = wifi::open_kev_socket();
+      if (fd >= 0) {
+        set_inert_ctl(fd, false);
+        return Sys::ok(fd);
+      }
     }
     int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fd >= 0) set_inert_ctl(fd, false);
@@ -2230,6 +2241,18 @@ bool net_route_fd(int fd) {
          !memcmp(&local, &peer, len);
 }
 
+// write and writev are sends too. Keep the whole vector in one datagram and
+// leave the descriptor's blocking mode alone for reads and other holders.
+Sys net_dgram_write(int fd, iovec* iov, int count) {
+  msghdr msg{};
+  msg.msg_iov = iov;
+  msg.msg_iovlen = count;
+  constexpr int flags = MSG_DONTWAIT | MSG_NOSIGNAL;
+  long r = sendmsg(fd, &msg, flags);
+  if (r < 0 && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, flags);
+  return sent(true, r);
+}
+
 // A network-v4 file can outlive its publisher, e.g. a standalone guest
 // running against the app root. Check even when inotify is available.
 void necp_route_tick() {
@@ -2283,6 +2306,7 @@ void net_fd_closed(int fd) {
     int peer = wifi_peer[fd].exchange(0);
     if (peer) close(abs(peer));
   }
+  wifi::on_fd_closed(fd);
   if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
   if (fd == g_route_source) {

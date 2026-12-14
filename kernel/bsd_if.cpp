@@ -25,6 +25,7 @@
 #include "path.h"
 #include "proc.h"
 #include "trap.h"
+#include "wifi.h"
 #include "wifi_ioctl.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -106,7 +107,6 @@ struct NetIfInfo {
   uint32_t addr = 0, mask = 0, gateway = 0;  // network byte order
   bool has_default = false;
   NetworkLink link{};
-  int flags() const { return addr ? 0x8863 : 0x8822; }
 
   // Legacy panels have no transport metadata. A concurrent local-only Wi-Fi
   // is not evidence that the Android default route uses that network.
@@ -118,6 +118,12 @@ struct NetIfInfo {
     link.flags |= 6;  // transport known and direct Wi-Fi (NetworkLink.java)
   }
 };
+
+int en0_flags(const NetIfInfo& info) {
+  bool up = info.addr != 0;
+  if (!up && idroid::wifi::enabled()) up = idroid::wifi::powered();
+  return up ? 0x8863 : 0x8822;
+}
 
 // Without a panel (shell and local targets), ask Linux for this route. A direct
 // route, e.g. a cellular link, need not have a gateway. Never guess one from the IP.
@@ -336,7 +342,7 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
 
   append_if(1, "lo0", 0x18 /* IFT_LOOP */, 0x8049, 16384, nullptr, 0, true,
             htonl(0x7f000001u), htonl(0xff000000u), false);
-  append_if(4, "en0", 0x06 /* IFT_ETHER */, info.flags(), 1500, kEn0Mac, 6,
+  append_if(4, "en0", 0x06 /* IFT_ETHER */, en0_flags(info), 1500, kEn0Mac, 6,
             info.addr != 0, info.addr, info.mask, info.mask != UINT32_MAX);
 
   return read_blob(out.data(), out.size(), oldp, oldlenp);
@@ -406,7 +412,7 @@ Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
     uint8_t* p = dst.data() + base;
     const char* ifn = (idx == 1) ? "lo0" : "en0";
     memcpy(p, ifn, strlen(ifn));
-    uint32_t flags = (idx == 1) ? 0x8049u : static_cast<uint32_t>(info.flags());
+    uint32_t flags = (idx == 1) ? 0x8049u : static_cast<uint32_t>(en0_flags(info));
     memcpy(p + 20, &flags, 4);
     uint8_t* d = p + 52;
     d[0] = (idx == 1) ? 0x18 : 0x06;  // ifi_type (IFT_LOOP / IFT_ETHER)
@@ -560,6 +566,13 @@ Sys connection_info(int fd, uint64_t arg) {
   return Sys::ok();
 }
 
+bool net_en0_ipv4(uint32_t* addr, uint32_t* mask) {
+  NetIfInfo info = net_if_info();
+  if (addr) *addr = info.addr;
+  if (mask) *mask = info.mask;
+  return info.addr != 0;
+}
+
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   if (cmd == 0x800c6502u && wifi_enabled() && !strcmp(g_exe_path, "/usr/sbin/wifid")) {
     uint32_t filter[3]{};
@@ -599,7 +612,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   int32_t mtu = lo ? 16384 : 1500;
   switch (cmd) {
     case 0xc0206911u:  // SIOCGIFFLAGS
-      return answer(static_cast<int16_t>(lo ? 0x8049 : net_if_info().flags()));
+      return answer(static_cast<int16_t>(lo ? 0x8049 : en0_flags(net_if_info())));
     case 0xc0206922u: {  // SIOCGIFDSTADDR: Ethernet is not point-to-point
       if (!lo) { *out = Sys::fail(d::EADDRNOTAVAIL_); return true; }
       uint8_t sa[16];
@@ -651,7 +664,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     case 0xc02069a0u: return answer(uint32_t{0});  // SIOCGIFEXPENSIVE
     case 0xc020699fu: {  // SIOCGIFTYPE: IFT, family, subfamily (ANY)
       // IFNET_SUBFAMILY_WIFI (XNU bsd/net/kpi_interface.h).
-      uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, !lo && (wifi_enabled() || net_if_info().link.wifi()) ? 3u : 0u};
+      uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, !lo && (idroid::wifi::enabled() || wifi_enabled() || net_if_info().link.wifi()) ? 3u : 0u};
       return answer(kind);
     }
     // The functional classification is the one Network.framework already gets
@@ -667,12 +680,12 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
         return true;
       }
       const auto info = net_if_info();
-      int32_t media = (wifi_enabled() || info.link.wifi()) ? 0x80 : 0x20;  // IFM_IEEE80211 or IFM_ETHER, AUTO
+      int32_t media = (idroid::wifi::enabled() || wifi_enabled() || info.link.wifi()) ? 0x80 : 0x20;  // IFM_IEEE80211 or IFM_ETHER, AUTO
       if (count > 0 && list && !copy_out(list, &media, sizeof media)) {
         *out = Sys::fail(d::EFAULT_);
         return true;
       }
-      bool up = wifi_enabled() ? wlan_state().connected : info.addr != 0;
+      bool up = wifi_enabled() ? wlan_state().connected : info.addr != 0 || (idroid::wifi::enabled() && idroid::wifi::associated());
       int32_t result[] = {media, 0, up ? 3 : 1, up ? media : 0, 1};
       return answer(result);
     }
