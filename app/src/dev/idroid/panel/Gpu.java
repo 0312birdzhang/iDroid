@@ -12,15 +12,11 @@ import android.view.Display;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Hardware rendering (gpu/README.md): the GPU's host, a process of this app beside iOS's.
@@ -96,7 +92,8 @@ final class Gpu {
      * metal2vulkan's floor, its host is tried once more under the small floor (floor.rs,
      * `small`: ARM's Mali-G78 is over that one), and then draws for the apps alone, the window
      * server compositing on the CPU (`--gpu-not backboardd`; the translator refuses the
-     * two-plane blends it composites with).
+     * two-plane blends it composites with). On a phone only the two built-in wallpaper
+     * providers can use this fallback. Other clients require unsupported blend formats.
      */
     static List<String> start(Context c, File home, PhoneDisplay display) {
         if (!supportsHost()) return Collections.emptyList();
@@ -118,7 +115,7 @@ final class Gpu {
             log.delete();
             boolean watch = device == Device.WATCH;
             boolean stuck = false;
-            for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
+            for (int pass = 0; pass < (watch || device == Device.PHONE ? 2 : 1) && !stuck; pass++)
             for (boolean turnip : order) {
                 boolean small = pass == 1;
                 // The frames go to this app's window through the relay the package carries for a
@@ -144,14 +141,27 @@ final class Gpu {
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", socket(c));
+                boolean posters = small && device == Device.PHONE;
+                if (!posters) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
+                cmd.add(SOCKET);
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, socket(c))) {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
-                            + (small ? ", for the apps alone" : "") + ")");
+                            + (posters ? ", for wallpapers" : small ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
+                    if (posters) {
+                        try {
+                            PosterCache.refresh(new File(home, "root"));
+                        } catch (IOException e) {
+                            Log.w(TAG, "cannot refresh wallpaper thumbnails", e);
+                        }
+                        List<String> restricted = new ArrayList<>();
+                        Collections.addAll(restricted, "--gpu", SOCKET,
+                                "--gpu-only", "MercuryPosterExtension", "--gpu-only", "CollectionsPoster");
+                        return restricted;
+                    }
                     List<String> o = options(c, home);
                     if (small) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
@@ -169,7 +179,14 @@ final class Gpu {
     }
 
     /** APPS: for the apps alone, the window server compositing on the CPU (the second pass of `start`). */
-    enum Probe { YES, APPS, NO_HOST, REFUSED }
+    enum Probe {
+        YES, APPS, POSTERS, NO_HOST, REFUSED;
+
+        // Wallpaper acceleration does not change scrolling or app rendering.
+        boolean cpuRendering() {
+            return this == POSTERS || this == NO_HOST || this == REFUSED;
+        }
+    }
 
     /**
      * Can this device's GPU draw for iOS? The host is started as a boot starts it (without
@@ -186,9 +203,10 @@ final class Gpu {
         new File(dir, "tmp").mkdirs();
         log.delete();
         try {
-            boolean watch = Device.current(c) == Device.WATCH;
+            Device device = Device.current(c);
+            boolean watch = device == Device.WATCH;
             boolean stuck = false;
-            for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
+            for (int pass = 0; pass < (watch || device == Device.PHONE ? 2 : 1) && !stuck; pass++)
             for (boolean turnip : drivers(c, null)) {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
@@ -200,7 +218,8 @@ final class Gpu {
                 boolean ended = end(p);
                 if (up) {
                     remember(c, home, turnip);
-                    return pass == 1 ? Probe.APPS : Probe.YES;
+                    if (pass == 0) return Probe.YES;
+                    return watch ? Probe.APPS : Probe.POSTERS;
                 }
                 if (!ended) { stuck = true; break; }
             }
@@ -479,55 +498,8 @@ final class Gpu {
 
     /** The bundle's files (those under `from` in the package) into `to`, where they differ; false where the package has none. */
     private static boolean installBundle(Context c, String from, File to) throws IOException {
-        boolean any = false;
-        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
-            for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
-                ZipEntry e = all.nextElement();
-                if (e.isDirectory() || !e.getName().startsWith(from)) continue;
-                any = true;
-                String rel = e.getName().substring(from.length());
-                File f = new File(to, rel);
-                if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
-                f.getParentFile().mkdirs();
-                // Ensure every directory and file in the Metal driver bundle is readable (and
-                // executable for the Mach-O binary) by all guest UIDs (mobile/501, root/0):
-                // Android's default umask creates 0700/0600, which causes ikernel's access_guest
-                // check to reject bundle loading with EACCES.
-                for (File d = f.getParentFile(); d != null; d = d.getParentFile()) {
-                    GuestFiles.chmod(d, 0755);
-                    if (d.equals(to)) break;
-                }
-                int mode = f.getName().equals("reims-graphics") ? 0755 : 0644;
-                try (InputStream in = apk.getInputStream(e)) {
-                    byte[] bytes = readAll(in);
-                    if (f.exists() && f.length() == bytes.length && java.util.Arrays.equals(bytes, readAll(f))) {
-                        GuestFiles.chmod(f, mode);
-                        continue;
-                    }
-                    // A new file, not the old one written over: a process that has it mapped keeps its own.
-                    File fresh = new File(f.getPath() + ".new");
-                    try (OutputStream out = new FileOutputStream(fresh)) {
-                        out.write(bytes);
-                    }
-                    GuestFiles.chmod(fresh, mode);
-                    if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
-                }
-            }
-        }
-        return any;
-    }
-
-    private static byte[] readAll(InputStream in) throws IOException {
-        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
-        return all.toByteArray();
-    }
-
-    private static byte[] readAll(File f) throws IOException {
-        try (InputStream in = new java.io.FileInputStream(f)) {
-            return readAll(in);
-        }
+        return BundleAssets.install(
+                new File(c.getApplicationInfo().sourceDir), from, to, false, GuestFiles::chmod) > 0;
     }
 
     /** Whether `log`, from byte `from` on (its first 64 KiB of that), says `what`. */
