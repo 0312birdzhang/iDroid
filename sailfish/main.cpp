@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "camera-link.h"
+#include "wlan-link.h"
 #include "direct-display.h"
 #include "firmware-setup.h"
 #include "host-hardware.h"
@@ -285,6 +286,7 @@ public:
         gpuProbe.stop();
         retry.stop();
         stopProcess(guest, 1000);
+        wlan.stop();
         cameraThread.quit();
         cameraThread.wait();
         stopProcess(gpuHost, 3000);
@@ -620,6 +622,7 @@ private:
         environment.insert(QStringLiteral("IDROID_NETWORK_INTERFACE"), QStringLiteral("usb-ethernet"));
         if (!cameraSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_CAMERA_SOCKET"), cameraSocket);
         if (!locationSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_GPS_SOCKET"), locationSocket);
+        if (qgetenv("IDROID_WIFI") == "1") wlan.start(firmware);
         guest.setProcessEnvironment(environment);
         guest.setWorkingDirectory(firmware);
         guest.setProcessChannelMode(QProcess::MergedChannels);
@@ -640,6 +643,7 @@ private:
         retry.stop();
         socket.abort();
         stopProcess(guest, 1000);
+        wlan.stop();
         cameraThread.quit();
         stopProcess(gpuHost, 3000);
         direct.stop();
@@ -819,6 +823,7 @@ private:
     QString locationSocket;
     HostHardware hardware;
     LocationLink location;
+    WlanLink wlan;
     QProcess guest;
     QProcess gpuHost;
     QTimer retry;
