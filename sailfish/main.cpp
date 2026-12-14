@@ -13,6 +13,7 @@
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QCryptographicHash>
+#include <QUuid>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QExposeEvent>
@@ -287,6 +288,7 @@ public:
         gpuProbe.stop();
         retry.stop();
         stopProcess(guest, 1000);
+        stopProcess(avc, 500);
         radio.stop();
         wlan.stop();
         cameraThread.quit();
@@ -629,6 +631,17 @@ private:
             qWarning("BlueZ radio unavailable");
         }
         if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware);
+        if (environment.value("IDROID_IAP_IN") == "1" && !environment.contains("IDROID_AVC")) {
+            const QString endpoint = QStringLiteral("idroid.avc.") + QUuid::createUuid().toString();
+            avc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+            avc.start(QCoreApplication::applicationFilePath(), QStringList() << "--avc-service" << endpoint);
+            if (avc.waitForReadyRead(1000) && avc.readLine() == "OK\n") {
+                environment.insert("IDROID_AVC", endpoint);
+            } else {
+                stopProcess(avc, 500);
+                qWarning("CarPlay AVC service unavailable");
+            }
+        }
         guest.setProcessEnvironment(environment);
         guest.setWorkingDirectory(firmware);
         guest.setProcessChannelMode(QProcess::MergedChannels);
@@ -649,6 +662,7 @@ private:
         retry.stop();
         socket.abort();
         stopProcess(guest, 1000);
+        stopProcess(avc, 500);
         radio.stop();
         wlan.stop();
         cameraThread.quit();
@@ -832,6 +846,7 @@ private:
     LocationLink location;
     RadioLink radio;
     WlanLink wlan;
+    QProcess avc;
     QProcess guest;
     QProcess gpuHost;
     QTimer retry;
@@ -873,7 +888,11 @@ private:
 
 }
 
+int runAvcService(const char *endpoint);
+
 int main(int argc, char* argv[]) {
+    if (argc == 3 && std::strcmp(argv[1], "--avc-service") == 0)
+        return runAvcService(argv[2]);
     if (argc == 2 && std::strcmp(argv[1], "--launch") == 0) {
         execl("/usr/bin/systemctl", "systemctl", "--user", "start", "harbour-guest-panel.service",
               static_cast<char*>(nullptr));

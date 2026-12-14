@@ -39,10 +39,41 @@ build/test-iap
 sb2 -t SailfishOS-latest-aarch64 -m sdk-build g++ -std=c++11 -fPIC -pie -I/usr/include/qt5 -I/usr/include/qt5/QtCore -I/usr/include/qt5/QtNetwork -I/usr/include/qt5/QtDBus sailfish/tests/radio-device.cpp radio-link.o moc_radio-link.o wlan-link.o iap-mux.o -lQt5DBus -lQt5Network -lQt5Core -o radio-device
 ```
 
+## 2026-12-14 第三阶段 · H.264 硬件编码
+
+`0.7.1-4` 在 `IDROID_IAP_IN=1` 且蓝牙桥启动成功时启动独立的 `--avc-service` 子进程。已有 `IDROID_AVC` 时保留外部服务。通过同 UID 的抽象 Unix `SOCK_SEQPACKET` 和限制大小的 memfd 实现 `kernel/avc_protocol.h`。每次连接只处理一个在途请求。面板退出或 Guest 停止时清理服务。
+
+JollaPhone2026 上 `droidvenc` 协商只接受 `memory:DroidVideoMetaData`。改用 `libgstdroid-1.0.so.0` 导出的 droidmedia 接口，直接送 NV12，要求硬件编码。实测 `c2.mtk.avc.encoder`。输入时间戳用微秒，回调为纳秒。驱动分开发送参数集和图像，两个标志都可能为零，因此按 Annex B NAL 类型识别。其他设备的输入格式和 ABI 还需确认。系统有可选 Android 库加载警告。
+
+开发包 `build/sailfish-panel/harbour-guest-panel-0.7.1-4.aarch64.rpm` 内部构建时间 `1797210450`，SHA-256 `7b26030e4029f102f11b15c32567a478a358c86eecfd93605ce6459ec3706d7b`。RPM 摘要通过，rpmlint 仍为 5 个错误、5 个警告。手机保留 `0.7.1-1`，从开发包提取面板临时运行，未改固件。
+
+测试直接调用 `kernel/avc_client.h`，同一连接从 720p 切换到 1080p。每组 62 帧，第 0、31 帧包含 SPS/PPS/IDR，电脑 FFmpeg 解码全部通过，移动亮条和 U/V 采样正确。普通帧平均往返分别为 20.76 和 24.77 毫秒。请求 IDR 时重建编码器，耗时 169 和 192 毫秒，接近客户端后续请求 240 毫秒超时。尚未达到持续 60 fps，也未覆盖 Guest 和 WinPlay。
+
+复测时按 [BUILDING.md](BUILDING.md) 打包，在 WSL 根仓库编译客户端并解包到临时目录。
+
+```sh
+aarch64-linux-gnu-g++ -std=c++20 -O2 -static sailfish/tests/avc-device.cpp -o build/avc-device
+rpmfile=$PWD/build/sailfish-panel/harbour-guest-panel-0.7.1-4.aarch64.rpm
+stage=$(mktemp -d)
+(cd "$stage" && rpm2cpio "$rpmfile" | cpio -id ./usr/bin/harbour-guest-panel)
+```
+
+将解出的面板和客户端放入手机独立临时目录，普通用户在该目录运行以下命令。拉回 `out.h264` 后在仓库执行 `python3 sailfish/tests/check-avc.py out.h264`，随后清理测试文件。
+
+```sh
+(
+  export IDROID_AVC=idroid.test.$$
+  ./harbour-guest-panel --avc-service "$IDROID_AVC" >ready & pid=$!
+  trap 'kill "$pid" 2>/dev/null' EXIT
+  sleep 1
+  grep -qx OK ready && ./avc-device >out.h264
+)
+```
+
 ## 下一阶段
 
 1. 在 Jolla Phone 验证断线状态和 iOS en0。检查冷启动时序。
 2. 使用已配对 WinPlay 验证真实 NewConnection、RFCOMM 密钥长度可读性、iOS bluetoothd 协商及断开重连。
-3. 通过 `kernel/avc_protocol.h` 接入 droidmedia。验证 NV12、时间戳、关键帧、SPS/PPS。旧系统还需评估屏幕缓存更新与回滚。
+3. 验证 Guest VT 桥和旧系统屏幕缓存更新与回滚。带负载复测强制关键帧耗时。
 4. 重建 GPU host 和对应 bundle。当前开发包沿用 v0.7 APK GPU 资源，缺少新 `kScalerSurfaceLock` 操作，不能用于确认外接屏出图。
 5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
