@@ -246,8 +246,8 @@ the app's network access:
   The process's epoll thread watches the panel's atomic replacement of `network-v4`
   through inotify and checks the effective IPv4 route again, even while clients are
   waiting. Its timer thread also checks every three seconds while clients exist,
-  as the file can outlive the panel. A change of route availability makes all
-  their results unread again. Duplicates surviving a fork share the client and
+  as the file can outlive the panel. A change of the route (its availability or
+  the source address it selects) makes all their results unread again. Duplicates surviving a fork share the client and
   flow tables with the parent, along with the descriptor's readiness.
 - The optional `idroid-dns` daemon uses Android's resolver for IPv4 lookups. It answers
   `Network.framework` on `com.apple.dnssd.service`. For libc's `getaddrinfo`, it answers
