@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -249,6 +250,12 @@ int main() {
   check(b1[0] >= 0 && b1[1] >= 0 && b1[1] < 1000000, "self basic user_time range");
   check(b1[2] >= 0 && b1[3] >= 0 && b1[3] < 1000000, "self basic system_time range");
   check(b1[5] == 1 && b1[6] == 1 && b1[8] == 0, "self basic policy=TIMESHARE state=RUNNING susp=0");
+
+  ReplyView sched{};
+  check(call_thread_info(kSelfPort, mig::Kobj::kThread, 10, 5, 8, &sched) && sched.ret == kKernSuccess &&
+            sched.count == 5 && sched.words[1] == 31 && sched.words[2] == 31, "timeshare priorities");
+  check(call_thread_info(kSelfPort, mig::Kobj::kThread, 10, 4, 8, &sched) && sched.ret == kKernInvalidArgument,
+        "short timeshare buffer rejected");
 
   // Burn some user CPU and verify CPU sample stays valid and monotonic.
   volatile uint64_t sink = 0;

@@ -118,7 +118,7 @@ func cameraCmd(args []string) error {
 		if err = os.MkdirAll(filepath.Dir(provided), 0755); err != nil {
 			return err
 		}
-		if err = writeCameraFile(provided, profile); err != nil {
+		if err = writeFileIfChanged(provided, profile); err != nil {
 			return err
 		}
 	}
