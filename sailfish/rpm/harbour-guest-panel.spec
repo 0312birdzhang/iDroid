@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.7.1
-Release:    10
+Release:    14
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -112,6 +112,18 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.7.1-14
+- Keep the floating menu input region below the Wayland message limit.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-13
+- Open the picker outside page transitions and time the first received frame.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-12
+- Merge upstream 184e10e and fix floating actions, picker navigation and progress.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-11
+- Restore IPA installation to the guest overlay with a lazy native Sailfish picker.
+
 * Mon Dec 14 2026 iOS Panel - 0.7.1-10
 - Queue IPA files from the native Sailfish picker below Start and keep only Home in the guest overlay.
 

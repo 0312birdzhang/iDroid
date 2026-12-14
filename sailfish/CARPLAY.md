@@ -103,3 +103,11 @@ stage=$(mktemp -d)
 3. 验证真实 Guest VT 桥回调和外接屏共享事件的 ready、回读、release 顺序。带负载复测强制关键帧耗时。
 4. 验证 v0.7 bundle 在真实 CarPlay 会话下的 IOSurface 监听器回调及显示器断开后的清理。
 5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
+## 上游同步与 IPA 菜单恢复
+
+- 2026-12-14 已拉取并合并 `origin/main` 到 `v0.7.1-25`，合并提交 `493033a`。解决了 CarPlay、GPU、屏幕缓存以及 host tests 的重叠改动，保留了两边实现。
+- 合并后 `tools/fwprep` 全量 Go 测试通过，`build/sailfish-kernel` 交叉编译通过。
+- 用户反馈把 IPA 移到启动页外部后启动 iOS 变慢。Release 11 将 IPA 入口放回浮动菜单。菜单点击展开 Home 和 IPA 操作，IPA 的原生 Silica 文件选择器仅在首次点击时加载，不随启动创建大页或全屏窗口。选择 `.ipa` 后仍用 `fwprep ipa` 加入当前系统的安装队列。
+- 再次合并 `origin/main` 至 `v0.7.1-40-g184e10e`（`4b26ca4`）。保留 Sailfish 的 ConnMan 快照及上游 Android Wi-Fi socket。ARM64 内核、GPU host 和 fwprep 已重建，Go 测试通过。
+- Release 13 真机出现 Wayland 消息 4180 字节超过 4096 的错误。Release 14 将圆形按钮的输入区域改为各自的外接矩形。独立 QML 测试覆盖展开、收起、取消、再次打开和模拟选择，未安装真实 IPA。
+- Jolla Phone 已安装 `0.7.1-14`，RPM SHA-256 `f9df86fd68e382812d5a074b30f6c3c5b198b8033338d671889eb9f1c7446343`。关闭 CarPlay 的一次启动从 PanelWindow::start 到收帧 7109 ms，绘制 7216 ms。未测桌面可操作时间。仍需手动确认触摸、遮挡效果和实际安装，以及合并后的 CarPlay 回归。

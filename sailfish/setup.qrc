@@ -3,5 +3,6 @@
   <qresource prefix="/setup">
     <file>Setup.qml</file>
     <file>HomeOverlay.qml</file>
+    <file>IpaPicker.qml</file>
   </qresource>
 </RCC>

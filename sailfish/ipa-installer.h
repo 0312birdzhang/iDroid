@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QProcess>
+#include <QTimer>
 
 class IpaInstaller : public QObject {
     Q_OBJECT
@@ -12,7 +13,7 @@ public:
     IpaInstaller();
     QString status() const { return message; }
     bool available() const { return !root.isEmpty(); }
-    bool busy() const { return process.state() != QProcess::NotRunning; }
+    bool busy() const { return poll.isActive() || process.state() != QProcess::NotRunning; }
     void setRoot(const QString& directory);
     Q_INVOKABLE void installIpa(const QString& path);
 
@@ -22,6 +23,8 @@ signals:
 private:
     void pollResult();
     void report(const QString& text);
+    QTimer poll;
+    int remaining = 0;
     QProcess process;
     QString root, name, job, message;
 };
