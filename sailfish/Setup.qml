@@ -7,6 +7,7 @@ import Sailfish.Silica 1.0
 
 ApplicationWindow {
     id: window
+    property bool carPlayEnabled: carPlayDefault
     visible: true
 
     DisplayBlanking {
@@ -61,6 +62,16 @@ ApplicationWindow {
                         text: firmwareSetup.description
                         wrapMode: Text.WordWrap
                         color: Theme.secondaryColor
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        text: carPlayTitle
+                        description: carPlayHint
+                        checked: window.carPlayEnabled
+                        automaticCheck: false
+                        onClicked: window.carPlayEnabled = !window.carPlayEnabled
                     }
 
                     ProgressBar {

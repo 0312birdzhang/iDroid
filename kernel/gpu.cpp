@@ -97,6 +97,8 @@ bool g_present = false;
 constexpr int kMaxKept = 16;
 char g_kept[kMaxKept][64];
 int g_nkept = 0;
+const char* g_allowed[kMaxKept];
+int g_nallowed = 0;
 Record g_record;
 std::vector<uint8_t> g_info;  // the device info, then the video caps
 
@@ -564,10 +566,18 @@ void keep_from(const char* program) {
   if (g_nkept < kMaxKept) snprintf(g_kept[g_nkept++], sizeof g_kept[0], "%s", program);
 }
 
+void allow_only(const char* program) {
+  if (g_nallowed < kMaxKept) g_allowed[g_nallowed++] = program;
+}
+
+bool restricted() { return g_nallowed != 0; }
+
 bool kept_from(const char* program) {
   for (int i = 0; i < g_nkept; ++i)
     if (strcmp(g_kept[i], program) == 0) return true;
-  return false;
+  for (int i = 0; i < g_nallowed; ++i)
+    if (strcmp(g_allowed[i], program) == 0) return false;
+  return restricted();
 }
 
 bool kept_from_here() {
@@ -872,6 +882,21 @@ int32_t any_call(gpulink::Op op, std::initializer_list<uint64_t> in) {
 }
 
 }  // namespace
+
+// Scaler IOKit requests can overlap show_swaps and each other. Replies on
+// the display socket have no per-request ID. Borrow a connection per call
+// so that a wait cannot consume another thread's reply or block its signal.
+bool scaler_event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
+  return any_call(gpulink::kEventWait, {name, value, timeout_ms}) == 0;
+}
+
+bool scaler_event_signal(uint64_t name, uint64_t value) {
+  return any_call(gpulink::kEventSignal, {name, value}) == 0;
+}
+
+bool scaler_surface_lock(uint32_t surface, uint64_t event, uint64_t ready, uint64_t release, uint32_t timeout_ms) {
+  return any_call(gpulink::kScalerSurfaceLock, {surface, event, ready, release, timeout_ms}) == 0;
+}
 
 bool surface_ram(int* fd, uint64_t* size) {
   if (g_host.empty()) return false;

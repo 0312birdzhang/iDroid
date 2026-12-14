@@ -7,11 +7,13 @@
 class IpaInstaller : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
 public:
     IpaInstaller();
     QString status() const { return message; }
-    bool busy() const { return root.isEmpty() || process.state() != QProcess::NotRunning; }
+    bool available() const { return !root.isEmpty(); }
+    bool busy() const { return poll.isActive() || process.state() != QProcess::NotRunning; }
     void setRoot(const QString& directory);
     Q_INVOKABLE void installIpa(const QString& path);
 
@@ -21,7 +23,8 @@ signals:
 private:
     void pollResult();
     void report(const QString& text);
+    QTimer poll;
+    int remaining = 0;
     QProcess process;
-    QTimer timer;
     QString root, name, job, message;
 };

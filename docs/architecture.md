@@ -67,7 +67,7 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
    preparation would delete. The standalone `fwprep extract` keeps them.
 3. **Shared cache (`fwprep cache`).** During installation, each worker rebases a subcache
    at slide 0 and rewrites thread-pointer accesses and ISA compatibility instructions
-   (`-ldar`, `-nopauth`) as soon as it finishes writing that file. This avoids reading
+   (`-ldar`, `-nopauth`, `-nolse2`) as soon as it finishes writing that file. This avoids reading
    several GB back from storage. The cache step then uses the main file's UUID to select
    and apply the patches defined in `tools/fwprep/cache.go`. The standalone `fwprep cache`
    still does all of this on an extracted directory.
@@ -190,6 +190,10 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   edge is the one the panel saw the touch come down at before Android took it. The whole
   right edge is Android's for this, so an iOS app's own swipe from that edge (Safari's
   forward) does not reach it.
+  macOS uses native touchscreen input by default, including app-supported multi-finger
+  gestures. **Settings → macOS touch input** can switch to **Trackpad** without rebooting.
+  When macOS is shown on an external display, the device running the app acts as a trackpad
+  regardless of this setting.
 - **Motion sensors (`MotionSensors.java`).** Android's accelerometer, gyroscope and
   magnetometer, each turned on while iOS wants it (CMMotionManager's updates, through the
   sensors' HID services in `backboardd`) at the rate it asks for; samples go over the panel
@@ -232,10 +236,22 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
 Darwin interface ioctls, routing sysctls and IOKit expose an Ethernet interface `en0`
 at the same index (4) as NECP. `kernel/bsd_if.cpp` selects the source address with a
 UDP connect which sends no traffic. The panel writes the default network's IPv4
-addresses, masks, gateways and default route presence to `network-v4` beside the root.
+addresses, masks, gateways, route flags, transport and Linux interface index to
+`network-v4` beside the root. The final 32-bit network-order word holds default route,
+Wi-Fi, known transport, cellular and Ethernet in bits 0 through 4, with ifindex in bits
+8 through 31. A VPN does not inherit its underlying radio type. Interface ioctls
+expose Wi-Fi media on a direct Wi-Fi path. IOKit still uses an Ethernet controller.
+Explicit IP_BOUND_IF, IPV6_BOUND_IF, IPv6 scope IDs and IPV6_MULTICAST_IF translate
+guest indices to the current host interfaces. These options cannot select a separate
+Android Network for an accessory. See [wireless CarPlay](carplay.md).
 If the active source is absent (for example on a stacked 464XLAT link), the kernel
 queries Linux for that address and its route. A directly connected default route
 identifies the link itself and has no IPv4 gateway.
+
+In a shared log archive, `device.txt` reports the saved IPv4 default route as
+`direct`, `via gateway` or `none` without including addresses. An empty snapshot
+has no IPv4 records. Check the timestamp of `network-v4` in the file listing.
+The snapshot can outlive the panel and does not establish Internet reachability.
 
 Guest networking (`kernel/bsd_net.cpp`, `guest/dns/idroid-dns.c`) uses Android sockets and
 the app's network access:
@@ -246,8 +262,8 @@ the app's network access:
   The process's epoll thread watches the panel's atomic replacement of `network-v4`
   through inotify and checks the effective IPv4 route again, even while clients are
   waiting. Its timer thread also checks every three seconds while clients exist,
-  as the file can outlive the panel. A change of route availability makes all
-  their results unread again. Duplicates surviving a fork share the client and
+  as the file can outlive the panel. A change of the route (its availability or
+  the source address it selects) makes all their results unread again. Duplicates surviving a fork share the client and
   flow tables with the parent, along with the descriptor's readiness.
 - The optional `idroid-dns` daemon uses Android's resolver for IPv4 lookups. It answers
   `Network.framework` on `com.apple.dnssd.service`. For libc's `getaddrinfo`, it answers

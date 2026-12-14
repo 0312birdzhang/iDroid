@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "iosurface.h"
+#include "display_scale.h"
 
 #include <mutex>
+#include <condition_variable>
+#include <signal.h>
+#include "signals.h"
 #include <new>
 
 #include <fcntl.h>
@@ -41,7 +45,8 @@ constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestam
 
 // State every client reads through the pointer at reply + 8 (offsets from
 // IOSurface.framework's accessors).
-constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18, kStDisplayable = 0x2d;
+constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18, kStDisplayable = 0x2d,
+                   kStBulk = 0x34;  // the bulk attachments: kBulkAttachments bytes
 // ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
 // asked to work on the surface in place, so its CPU locks go to the GPU's host.
 constexpr uint64_t kStOnGpu = kStatePage - 8;
@@ -496,7 +501,11 @@ void reset() {
   g_fallbacks_logged = 0;
 }
 
+struct ScaleWorker;
+static std::atomic<ScaleWorker*> g_scaler{};
+
 void reset_after_fork() {
+  g_scaler.store(nullptr);
   // Held, perhaps, by a thread of the parent's that is not here.
   new (&g_local_lock) std::mutex();
   g_fails_logged = 0;
@@ -521,6 +530,32 @@ void create_failed(const char* why, const Props& p, int32_t ret, bool fallback =
        p.pixel_format, fmt, p.plane_count, (unsigned long long)p.bytes_per_row, p.bytes_per_element,
        (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
        n == limit ? " (no more of these from this process)" : "");
+}
+
+// Which bytes each bit of a change stands for, as IOSurface.framework compares them to make the
+// mask it sends (the fields have no public names; 0x4000, the byte at 100, is whether the colour
+// is not multiplied by its alpha).
+void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint64_t changed) {
+  static constexpr struct { uint8_t offset, size; } kFields[] = {
+      {0, 32},  {32, 16}, {48, 8},  {56, 1},  {57, 1},  {58, 1},  {59, 1},   {60, 1},
+      {61, 1},  {62, 1},  {63, 1},  {64, 24}, {88, 4},  {92, 8},  {100, 1},  {104, 8},
+      {112, 4}, {101, 1}, {102, 1}, {116, 12}, {128, 2}, {130, 2}};
+  for (size_t bit = 0; bit < sizeof kFields / sizeof kFields[0]; ++bit) {
+    const auto& f = kFields[bit];
+    if (!(changed >> bit & 1) || f.offset + uint64_t{f.size} > have) continue;
+    if (from) memcpy(at + f.offset, from + f.offset, f.size);
+    else memset(at + f.offset, 0, f.size);
+  }
+}
+
+// The same in the state page of surface id, where every client reads them.
+static int32_t change_bulk_attachments(uint32_t id, const uint8_t* from, uint64_t have, uint64_t changed) {
+  if (have > kBulkAttachments) return kIOReturnBadArgument;
+  Local l;
+  if (!local(id, &l)) return kIOReturnNotFound;
+  shm::Hold h(g->lock);  // two processes changing different ones
+  set_bulk_attachments(reinterpret_cast<uint8_t*>(l.addr + kStBulk), from, have, changed);
+  return 0;
 }
 
 int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
@@ -616,10 +651,37 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       out[0] = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);
       return 0;
     }
-    // Properties and bookkeeping the kernel only stores: values, attachments, purgeable
-    // state, ownership, timestamps, accelerator binding, notifications.
+    case 27: {  // set bulk attachments
+      // IOSurface.framework's argument (IOSurfaceClientSetBulkAttachments): the attachments, how
+      // many of their bytes the caller has at 0x88, which of them changed at 0x90, the surface at
+      // 0x98. There is no call to read them: every client does so in the state page.
+      if (struct_in.size() < 0xa0) return kIOReturnBadArgument;
+      uint64_t have, changed;
+      uint32_t id;
+      memcpy(&have, struct_in.data() + 0x88, 8);
+      memcpy(&changed, struct_in.data() + 0x90, 8);
+      memcpy(&id, struct_in.data() + 0x98, 4);
+      return change_bulk_attachments(id, reinterpret_cast<const uint8_t*>(struct_in.data()), have, changed);
+    }
+    case 33: {  // IOSurfaceClientSetIndexedTimestamp, 24B156
+      if (in.size() != 3 || in[1] > 4) return kIOReturnBadArgument;
+      Local l;
+      if (!local(static_cast<uint32_t>(in[0]), &l)) return kIOReturnNotFound;
+      auto* times = reinterpret_cast<uint64_t*>(l.addr + kState2);
+      __atomic_store_n(times + in[1], in[2], __ATOMIC_RELEASE);
+      return 0;
+    }
+    case 58: {  // IOSurfaceClientQueryTransactionList, 24B156
+      // No outstanding transactions are tracked by our synchronous scaler.
+      if (in.size() != 5 || out.size() < 3) return kIOReturnBadArgument;
+      Local l;
+      if (!local(static_cast<uint32_t>(in[0]), &l)) return kIOReturnNotFound;
+      out.assign(3, 0);
+      return 0;
+    }
+    // Remaining advisory properties and attachment notifications.
     case 5: case 9: case 11: case 12: case 17: case 18: case 19: case 20: case 21: case 22: case 24:
-    case 27: case 31: case 33: case 43: case 44: case 50: case 52: case 54:
+    case 31: case 43: case 44: case 50: case 52: case 54:
       return 0;
     default:
       return kIOReturnUnsupported;
@@ -665,8 +727,10 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       drop_global(id);
       return 0;
     }
-    case 8: case 9:  // remove bridged values / bulk attachments
+    case 8:  // remove bridged values
       return 0;
+    case 9:  // remove bulk attachments (id, which: the mask of method 27)
+      return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, kBulkAttachments, p[1]));
     default:
       ILOG(kMissing, "IOSurface trap %u", index);
       return static_cast<uint32_t>(kIOReturnUnsupported);
@@ -715,6 +779,194 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
 void cpu_reads(uint32_t id) {
   Local l;
   if (local(id, &l) && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
+}
+
+// Developer-only compositor preview. The reader creates a private FIFO
+// under run-as. Never block WindowServer on a slow or disconnected viewer.
+namespace {
+struct DisplayPreview {
+  std::mutex lock;
+  std::condition_variable changed;
+  std::string pending;
+  int fd = -1;
+  bool started = false;
+
+  static void* run(void* arg) {
+    auto& self = *static_cast<DisplayPreview*>(arg);
+    sigset_t blocked;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
+    std::unique_lock<std::mutex> hold(self.lock);
+    for (;;) {
+      self.changed.wait(hold, [&] { return !self.pending.empty(); });
+      std::string frame;
+      frame.swap(self.pending);
+      int pipe = self.fd;
+      hold.unlock();
+      size_t sent = 0;
+      while (sent < frame.size()) {
+        ssize_t n = write(pipe, frame.data() + sent, frame.size() - sent);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        sent += n;
+      }
+      hold.lock();
+      if (sent != frame.size()) {
+        close(self.fd);
+        self.fd = -1;
+        self.pending.clear();
+      }
+    }
+  }
+
+  void submit(const char* path, const Props& s, const uint8_t* pixels, const Props& d) {
+    std::lock_guard<std::mutex> guard(lock);
+    if (fd < 0) {
+      fd = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+      if (fd < 0) return;
+      struct stat st{};
+      if (fstat(fd, &st) || !S_ISFIFO(st.st_mode) || st.st_uid != getuid() ||
+          (st.st_mode & 077) || fcntl(fd, F_SETFL, 0)) {
+        close(fd);
+        fd = -1;
+        return;
+      }
+    }
+    if (!started) {
+      pthread_t thread;
+      if (create_host_thread(&thread, nullptr, run, this)) { close(fd); fd = -1; return; }
+      pthread_detach(thread);
+      started = true;
+    }
+    uint32_t w = d.width / 2, h = d.height / 2;
+    pending = "P6\n" + std::to_string(w) + " " + std::to_string(h) + "\n255\n";
+    size_t pos = pending.size();
+    pending.resize(pos + w*h*3);
+    for (uint32_t j = 0; j < h; ++j) {
+      auto* row = pixels + ((2*j+1)*s.height / d.height) * s.bytes_per_row;
+      for (uint32_t i = 0; i < w; ++i) {
+        auto* p = row + 4 * (((4*i+1)*s.width) / (2*d.width));
+        pending[pos++] = p[2];
+        pending[pos++] = p[1];
+        pending[pos++] = p[0];
+      }
+    }
+    changed.notify_one();
+  }
+};
+}  // namespace
+
+// Share large, native-size frames between the calling thread and one host
+// worker. Both claim pairs of scanlines. If the worker has not woken by the
+// end of a frame, the caller can withdraw the job without waiting for it.
+struct ScaleWorker {
+  struct Job {
+    const Props& s;
+    const uint8_t* pixels;
+    const Props& d;
+    uint8_t* out;
+    std::atomic<uint32_t> next{0};
+
+    void convert() {
+      constexpr uint32_t rows = 48;
+      for (;;) {
+        const uint32_t first = next.fetch_add(rows, std::memory_order_relaxed);
+        if (first >= d.height) return;
+        scale_rows<true>(s, pixels, d, out, first, std::min<uint32_t>(first + rows, d.height));
+      }
+    }
+  };
+
+  std::mutex lock;
+  std::condition_variable changed;
+  Job* pending = nullptr;
+  bool active = false, started = false, busy = false;
+
+  static void* run(void* arg) {
+    auto& w = *static_cast<ScaleWorker*>(arg);
+    std::unique_lock hold(w.lock);
+    for (;;) {
+      w.changed.wait(hold, [&] { return w.pending != nullptr; });
+      Job* job = w.pending;
+      w.active = true;
+      hold.unlock();
+      job->convert();
+      hold.lock();
+      w.active = false;
+      w.pending = nullptr;
+      w.changed.notify_one();
+    }
+  }
+
+  bool convert(Job& job) {
+    std::unique_lock hold(lock, std::try_to_lock);
+    if (!hold || busy) return false;
+    if (!started) {
+      pthread_t thread;
+      if (create_host_thread(&thread, nullptr, run, this)) return false;
+      pthread_detach(thread);
+      started = true;
+    }
+    busy = true;
+    pending = &job;
+    changed.notify_one();
+    hold.unlock();
+    job.convert();
+    hold.lock();
+    if (pending == &job && !active) pending = nullptr;
+    changed.wait(hold, [&] { return !pending; });
+    busy = false;
+    return true;
+  }
+};
+
+static void convert_display(const Props& s, const uint8_t* pixels, const Props& d, uint8_t* out) {
+  if (d.width == s.width && d.width * d.height >= 1280 * 720) {
+    auto* worker = g_scaler.load();
+    if (!worker) {
+      auto* candidate = new ScaleWorker;
+      if (g_scaler.compare_exchange_strong(worker, candidate)) worker = candidate;
+      else delete candidate;
+    }
+    ScaleWorker::Job job{s, pixels, d, out};
+    if (worker->convert(job)) return;
+  }
+  scale_bgra_420f(s, pixels, d, out);
+}
+
+// Full-frame BGRA to full-range bi-planar YCbCr (BT.601). The guest's
+// external display compositor renders at a different size than its encoder.
+bool scale_display(uint32_t src, uint32_t dst, bool source_synchronized) {
+  Props s{}, d{};
+  void *a, *b;
+  if (src == dst || !hold(src, &s, &a)) return false;
+  if (!hold(dst, &d, &b)) { unhold(src); return false; }
+  bool ok = can_scale(s, d);
+  if (ok) {
+    if (!source_synchronized) cpu_reads(src);
+    {
+      // Report resolution changes even when per-frame tracing is off.
+      static std::atomic<uint64_t> previous{};
+      const uint64_t layout = (s.width << 48) | (s.height << 32) | (d.width << 16) | d.height;
+      if (previous.exchange(layout) != layout)
+        logf("screen layout %ux%u -> %ux%u", unsigned(s.width), unsigned(s.height),
+             unsigned(d.width), unsigned(d.height));
+    }
+    uint64_t args[] = {dst, 0, 0};
+    trap(2, args);
+    auto* pixels = static_cast<const uint8_t*>(a);
+    convert_display(s, pixels, d, static_cast<uint8_t*>(b));
+    trap(3, args);
+    const char* preview = getenv("IDROID_DISPLAY_PREVIEW");
+    if (preview && d.width <= 2560 && d.height <= 1440 && !strcmp(g_exe_path, "/usr/libexec/backboardd")) {
+      static auto* viewer = new DisplayPreview;
+      viewer->submit(preview, s, pixels, d);
+    }
+  }
+  unhold(dst);
+  unhold(src);
+  return ok;
 }
 
 }  // namespace idroid::iosurface

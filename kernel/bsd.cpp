@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // BSD system calls.
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <netinet/in.h>
+#include <linux/tcp.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -27,14 +29,19 @@
 #include <utility>
 #include <vector>
 
+#include "bsd_aio.h"
 #include "bsd_lock.h"
+#include "bluetooth.h"
+#include "bluetooth_nexus.h"
 #include "bsd_fd.h"
+#include "vt_bridge.h"
 #include "commpage.h"
 #include "fileport.h"
 #include "hostlink.h"
 #include "identity.h"
 #include "iokit.h"
 #include "torch.h"
+#include "wifi.h"
 #include "darwin.h"
 #include "loader.h"
 #include "log.h"
@@ -50,17 +57,20 @@
 #include "vm.h"
 #include "gen/trap_names.inc"
 
-namespace idroid { extern char g_exe_path[1024]; }
+namespace idroid { extern char g_exe_path[1024]; extern bool g_ble_bridge; }
 namespace idroid::trap {
 
+void ble_mac(const char*, uint8_t, const uint8_t*, const uint8_t*, uint8_t*);
 Sys sysctl(Ctx& c, const uint64_t* a);
 Sys sysctlbyname(Ctx& c, const uint64_t* a);
 Sys proc_info(Ctx& c, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
 bool net_call(int n, const uint64_t* a, Sys* out);
 int net_lo_closing(int fd);
-bool net_lo_reconnect(int fd);
 void net_lo_closed(int port);
+bool local_dgram(int fd);
+bool net_lo_reconnect(int fd);
+Sys net_dgram_write(int fd, iovec* iov, int count);
 bool net_route_fd(int fd);
 Sys net_route_write(int fd, uint64_t buf, size_t len);
 bool net_ctl_fd(int fd);
@@ -82,6 +92,32 @@ T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
 const char* gstr(uint64_t addr) { return reinterpret_cast<const char*>(addr); }
 
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
+
+// --log frames only. A successful writev queues bytes, it does not mean they
+// have reached the receiver. Sample after enqueue, at most twice per second
+// across the process's send threads. outq includes unacknowledged bytes of the
+// current frame; notsent is the subset the transport has not yet sent.
+void screen_tcp_sample(int fd, int64_t now_us) {
+  static std::atomic<int64_t> next{};
+  auto due = next.load(std::memory_order_relaxed);
+  if (now_us < due || !next.compare_exchange_strong(due, now_us + 500000, std::memory_order_relaxed))
+    return;
+  const int saved = errno;
+  tcp_info info{};
+  socklen_t size = sizeof info;
+  if (!getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &size) &&
+      size >= offsetof(tcp_info, tcpi_total_retrans) + sizeof info.tcpi_total_retrans) {
+    const long long notsent = size >= offsetof(tcp_info, tcpi_notsent_bytes) + sizeof info.tcpi_notsent_bytes
+                                ? static_cast<long long>(info.tcpi_notsent_bytes) : -1;
+    int queued = -1, nodelay = -1;
+    if (ioctl(fd, TIOCOUTQ, &queued)) queued = -1;
+    size = sizeof nodelay;
+    if (getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, &size)) nodelay = -1;
+    logf("screen tcp us %lld fd=%d outq=%d notsent=%lld rtt_us=%u total_retrans=%u nodelay=%d",
+         static_cast<long long>(now_us), fd, queued, notsent, info.tcpi_rtt, info.tcpi_total_retrans, nodelay);
+  }
+  errno = saved;
+}
 
 
 // Guest path of an open directory fd (for *at calls): the host path minus the root.
@@ -155,6 +191,69 @@ int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out) {
   return path::resolve(gpth, follow, host_out, nullptr, base);
 }
 
+// One request per open. Bluetooth operations may wait for the radio, so only
+// connect here. Normal socket I/O handles the wait outside the Mach IPC lock.
+Sys open_ble(int flags) {
+  ILOG(kTrap, "ble: open by %s", g_exe_path);
+  if (!g_ble_bridge) return Sys::fail(d::ENOENT_);
+  if ((flags & O_ACCMODE) != O_RDWR ||
+      (strcmp(g_exe_path, "/usr/sbin/bluetoothd") && strcmp(g_exe_path, "/usr/libexec/idroid-bled") &&
+       strcmp(g_exe_path, "/usr/local/bin/ble-probe"))) return Sys::fail(d::EACCES_);
+  if (flags & O_NONBLOCK) return Sys::fail(d::EINVAL_);
+  return host(bluetooth::connect_radio());
+}
+
+}  // namespace
+}  // namespace idroid::trap
+
+int idroid::bluetooth::connect_radio() {
+  using trap::ble_mac;
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = htons(37851);
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  auto fail = [fd](int e) {
+    ILOG(kTrap, "ble: link error %d", e);
+    close(fd);
+    errno = e;
+    return -1;
+  };
+  timeval timeout{2, 0};
+  if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) ||
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) ||
+      connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr)) return fail(errno);
+  char file[path::kMax];
+  if (snprintf(file, sizeof file, "%s/../ble.key", path::root()) >= static_cast<int>(sizeof file))
+    return fail(ENAMETOOLONG);
+  int keyfd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (keyfd < 0) return fail(errno);
+  struct stat st{};
+  char prefix[65];
+  bool valid = !fstat(keyfd, &st) && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
+               !(st.st_mode & 0077) && st.st_size == 64 && read(keyfd, prefix, 64) == 64;
+  close(keyfd);
+  if (!valid) return fail(EACCES);
+  // Authenticate both directions with independent challenges before exposing
+  // the descriptor. Never put the bridge secret on the wire.
+  uint8_t hello[33] = {1}, reply[64], digest[32];
+  if (getrandom(hello + 1, 32, 0) != 32 ||
+      send(fd, hello, sizeof hello, MSG_NOSIGNAL) != sizeof hello ||
+      recv(fd, reply, sizeof reply, MSG_WAITALL) != sizeof reply) return fail(EIO);
+  ble_mac(prefix, 1, hello + 1, reply, digest);
+  unsigned diff = 0;
+  for (int i = 0; i < 32; i++) diff |= digest[i] ^ reply[32 + i];
+  if (diff) return fail(EACCES);
+  ble_mac(prefix, 2, hello + 1, reply, digest);
+  if (send(fd, digest, sizeof digest, MSG_NOSIGNAL) != sizeof digest) return fail(EIO);
+  timeout.tv_sec = 15;
+  if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout)) return fail(errno);
+  return fd;
+}
+
+namespace idroid::trap {
+namespace {
 Sys open_private_stream(const sockaddr_un& address, int flags, int request = -1) {
   int fd = socket(AF_UNIX, SOCK_STREAM | ((flags & O_CLOEXEC) ? SOCK_CLOEXEC : 0), 0);
   if (fd < 0) return host(fd);
@@ -307,6 +406,11 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
       return Sys::fail(d::EACCES_);
     }
     return host(fd);
+  }
+  if (!strcmp(host_path, "/dev/idroid-ble")) return open_ble(lflags);
+  if ((!strcmp(host_path, "/dev/idroid-bt-in") || !strcmp(host_path, "/dev/idroid-bt-out")) && bluetooth::enabled()) {
+    if (strcmp(g_exe_path, "/usr/sbin/bluetoothd")) return Sys::fail(d::EACCES_);
+    return host(bluetooth::open_endpoint(host_path, lflags));
   }
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
@@ -1098,6 +1202,7 @@ std::atomic<int> g_ulock_waiters_lock{0};
 }  // namespace
 
 void reset_sync_after_fork() {
+  bsd_aio::reset();
   memobj::reset_lock_after_fork();
   for (auto& w : g_ulock_waiters) w = {0, 0};
   g_ulock_waiters_lock.store(0);
@@ -1305,6 +1410,19 @@ static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, ui
 
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
+    // Private screen encoder ABI for guest/vt_bridge.c. Nonzero asks the
+    // caller to use its normal VideoToolbox compression session.
+    case 0x7f10: {
+      if (!log_on(Log::kFrames)) return Sys::ok(idroid::vt::bridge(a));
+      timespec begin{}, end{};
+      clock_gettime(CLOCK_MONOTONIC, &begin);
+      auto result = idroid::vt::bridge(a);
+      clock_gettime(CLOCK_MONOTONIC, &end);
+      logf("screen vt us %lld %lld %llu", begin.tv_sec * 1000000LL + begin.tv_nsec / 1000,
+           (end.tv_sec - begin.tv_sec) * 1000000LL + (end.tv_nsec - begin.tv_nsec) / 1000,
+           (unsigned long long)a[0]);
+      return Sys::ok(result);
+    }
     case B_exit: do_exit(static_cast<int>(a[0]));
     case B_read: case B_read_nocancel: {
       ssize_t r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
@@ -1312,30 +1430,39 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
       return transfer(a[0], false, host(r));
     }
-    case B_write: case B_write_nocancel: {
-      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
-      if (net_route_fd(static_cast<int>(a[0]))) return net_route_write(static_cast<int>(a[0]), a[1], a[2]);
-      if (net_ctl_fd(static_cast<int>(a[0]))) {
-        if (a[2] > 65536) return Sys::fail(d::EINVAL_);
-        if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
-        return net_ctl_write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
+    case B_write: case B_write_nocancel: case B_guarded_write_np: {
+      int fd = static_cast<int>(a[0]);
+      if (torch::is_inherited_writable(fd)) return Sys::fail(d::EPERM_);
+      bool guarded = n == B_guarded_write_np;
+      const uint64_t* args = a + (guarded ? 2 : 1);  // skip guard*
+      void* buf = gp<void>(args[0]);
+      size_t len = args[1];
+      bool dgram = local_dgram(fd);
+      if (dgram && net_route_fd(fd)) return net_route_write(fd, args[0], len);
+      if (dgram && net_ctl_fd(fd)) {
+        if (len > 65536) return Sys::fail(d::EINVAL_);
+        if (len && !vm::range_in_guest(args[0], len)) return Sys::fail(d::EFAULT_);
+        return net_ctl_write(fd, buf, len);
       }
-      if (log_on(Log::kTrap) && a[2] < 1024) {
+      if (!guarded && log_on(Log::kTrap) && len < 1024) {
         char t[200];
-        size_t m = a[2] < sizeof t - 1 ? a[2] : sizeof t - 1;
-        memcpy(t, gp<char>(a[1]), m);
+        size_t m = len < sizeof t - 1 ? len : sizeof t - 1;
+        memcpy(t, buf, m);
         for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
         t[m] = 0;
-        logf("  write fd %d: %s", static_cast<int>(a[0]), t);
+        logf("  write fd %d: %s", fd, t);
       }
-      long r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
-      if (r < 0 && net_lo_reconnect(static_cast<int>(a[0]))) r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
-      if (r < 0 && errno == EBADF && (a[0] == 1 || a[0] == 2)) {
+      if (dgram) {
+        iovec iov{buf, len};
+        return net_dgram_write(fd, &iov, 1);
+      }
+      long r = write(fd, buf, len);
+      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
-        logf("[pid %d fd %d] %.*s", proc::self_pid(), static_cast<int>(a[0]),
-             static_cast<int>(a[2] > 900 ? 900 : a[2]), gp<char>(a[1]));
+        logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,
+             static_cast<int>(len > 900 ? 900 : len), static_cast<char*>(buf));
       }
-      return transfer(a[0], true, host(r));
+      return transfer(fd, true, host(r));
     }
     case B_pread: case B_pread_nocancel: {
       ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
@@ -1350,14 +1477,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_pwritev: case B_pwritev_nocancel:
       return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
-    case B_guarded_write_np:
-      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
-      return transfer(a[0], true, host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3])));
     case B_guarded_pwrite_np:
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
-    case B_guarded_writev_np:
-      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
-      return transfer(a[0], true, host(writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3]))));
     case B_readv: case B_readv_nocancel: {
       auto* iov = gp<iovec>(a[1]);
       int cnt = static_cast<int>(a[2]);
@@ -1370,37 +1491,54 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       return transfer(a[0], false, host(r));
     }
-    case B_writev: case B_writev_nocancel: {
-      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
-      if (net_ctl_fd(static_cast<int>(a[0]))) {
-        int cnt = static_cast<int>(a[2]);
-        if (cnt < 0 || cnt > 64 || (cnt > 0 && !vm::range_in_guest(a[1], static_cast<size_t>(cnt) * sizeof(iovec))))
+    case B_writev: case B_writev_nocancel: case B_guarded_writev_np: {
+      int fd = static_cast<int>(a[0]);
+      if (torch::is_inherited_writable(fd)) return Sys::fail(d::EPERM_);
+      bool guarded = n == B_guarded_writev_np;
+      const uint64_t* args = a + (guarded ? 2 : 1);
+      auto* v = gp<iovec>(args[0]);
+      int count = static_cast<int>(args[1]);
+      bool dgram = local_dgram(fd);
+      if (dgram && net_ctl_fd(fd)) {
+        if (count < 0 || count > 64 || (count > 0 && !vm::range_in_guest(args[0], static_cast<size_t>(count) * sizeof(iovec))))
           return Sys::fail(d::EINVAL_);
-        const iovec* v = gp<iovec>(a[1]);
         std::vector<uint8_t> flat;
-        for (int k = 0; k < cnt; ++k) {
+        for (int k = 0; k < count; ++k) {
           if (v[k].iov_len > 65536 - flat.size()) return Sys::fail(d::EINVAL_);
           uint64_t base = reinterpret_cast<uint64_t>(v[k].iov_base);
           if (v[k].iov_len && !vm::range_in_guest(base, v[k].iov_len)) return Sys::fail(d::EFAULT_);
           const auto* p = static_cast<const uint8_t*>(v[k].iov_base);
           flat.insert(flat.end(), p, p + v[k].iov_len);
         }
-        return net_ctl_write(static_cast<int>(a[0]), flat.data(), flat.size());
+        return net_ctl_write(fd, flat.data(), flat.size());
       }
-      if (log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2)) {
-        const iovec* v = gp<iovec>(a[1]);
-        for (int k = 0; k < static_cast<int>(a[2]) && k < 8; ++k) {
+      // sendmsg would send an empty datagram for zero vectors and return
+      // EMSGSIZE for too many. Keep writev's count check before either.
+      if (count <= 0 || count > 1024)
+        return dgram ? Sys::fail(d::EINVAL_) : host(writev(fd, v, count));
+      if (!guarded && log_on(Log::kTrap) && (fd == 1 || fd == 2)) {
+        for (int k = 0; k < count && k < 8; ++k) {
           char t[600];
           size_t m = v[k].iov_len < sizeof t - 1 ? v[k].iov_len : sizeof t - 1;
           memcpy(t, v[k].iov_base, m);
           for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
           t[m] = 0;
-          logf("  writev fd %d: %s", static_cast<int>(a[0]), t);
+          logf("  writev fd %d: %s", fd, t);
         }
       }
-      long r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));
-      if (r < 0 && net_lo_reconnect(static_cast<int>(a[0])))
-        r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));
+      if (dgram) return net_dgram_write(fd, v, count);
+      long r = writev(fd, v, count);
+      if (r < 0 && net_lo_reconnect(fd))
+        r = writev(fd, v, count);
+      if (r >= 128 && log_on(Log::kFrames) && a[2] && strstr(g_exe_path, "/airplayd")) {
+        const auto& hdr = v[0];
+        if (hdr.iov_len == 128 && static_cast<const uint8_t*>(hdr.iov_base)[4] <= 1) {
+          timespec t{};
+          clock_gettime(CLOCK_MONOTONIC, &t);
+          logf("screen send us %lld %ld", t.tv_sec * 1000000LL + t.tv_nsec / 1000, r);
+          screen_tcp_sample(fd, t.tv_sec * 1000000LL + t.tv_nsec / 1000);
+        }
+      }
       return transfer(a[0], true, host(r));
     }
     case B_guarded_close_np:
@@ -1409,6 +1547,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (fd == kLogFd || fileport::is_endpoint(fd) || proc::is_image_fd(fd)) return Sys::fail(d::EBADF_);
       if (fd >= 0) {
         if (int err = kevent::fd_closed(fd)) return Sys::fail(err);
+        bluetooth::closing(fd);
+        bluetooth::audio_nexus.closing(fd);
         net_fd_closed(fd);
       }
       int lo = fd >= 0 ? net_lo_closing(fd) : -1;
@@ -1632,10 +1772,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5410u, &hpgrp));
       }
       Sys net_res;
+      if (wifi::handle_ioctl(fd, req, a[2], &net_res)) return net_res;
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
       switch (req) {
-        case 0x800c6502u:  // SIOCSKEVFILT: the kernel event socket's filter
+        case 0x800c6502u: {  // SIOCSKEVFILT: the kernel event socket's filter
+          if (wifi::enabled() && wifi::set_kev_filter(fd, a[2], &net_res)) return net_res;
           return Sys::ok();
+        }
         case 0xc0644e03u: {  // CTLIOCGINFO (struct ctl_info: id, name[96])
           if (!a[2] || !vm::range_in_guest(a[2], 100)) return Sys::fail(d::EFAULT_);
           const char* name = gp<char>(a[2]) + 4;
@@ -2107,6 +2250,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // QOS_DEFAULT (no WORKLOOP: libdispatch then delivers events with kevent threads)
       return Sys::ok(0x400000DF);  // + WORKLOOP
     }
+    case B___channel_open:
+    case B___channel_get_info:
+    case B___nexus_set_opt:
+    case B___nexus_open:
+    case B___nexus_register:
+    case B___nexus_deregister:
+    case B___nexus_create:
+    case B___nexus_destroy: {
+      if(!bluetooth::enabled() || strcmp(g_exe_path,"/usr/sbin/bluetoothd"))
+        return Sys::fail(d::ENOSYS_);
+      if(n==B___channel_open) return host(bluetooth::audio_nexus.channel(gp<unsigned char>(a[0]),a[1]));
+      if(n==B___channel_get_info) return host(bluetooth::audio_nexus.info(a[0],gp<unsigned char>(a[1]),a[2]));
+      if(n==B___nexus_set_opt) return host(bluetooth::audio_nexus.bind(a[0],a[1],gp<unsigned char>(a[2]),a[3]));
+      if(n==B___nexus_open) return host(bluetooth::audio_nexus.open(gp<void>(a[0]),a[1]));
+      bool create=n==B___nexus_register || n==B___nexus_create;
+      if(create && !a[3])return Sys::fail(d::EFAULT_);
+      return host(bluetooth::audio_nexus.change(a[0],n==B___nexus_register || n==B___nexus_deregister,
+          gp<void>(a[1]),a[2],create?gp<void>(a[3]):nullptr,create?a[4]:0));
+    }
     case B_kqueue: return kevent::kqueue_create();
     case B_guarded_kqueue_np: return kevent::kqueue_create();  // (guard*, guardflags)
     case B_kevent: return kevent::kevent(c, 363, a);
@@ -2259,6 +2421,22 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       if (fs_call(c, n, a, &r)) return r;
       if (misc_call(c, n, a, &r)) return r;
+      static constexpr bsd_aio::Ops kAioOps{
+          copy_in,
+          vm::range_in_guest,
+          memobj::prepare_write,
+          [](int dsig) {
+            int lsig = proc::darwin_signal_to_linux(dsig);
+            if (lsig <= 0) return;
+            if (!guest_signal_is_caught(dsig)) {
+              ILOG(kMissing, "aio signal %d: guest signal has no handler", dsig);
+              return;
+            }
+            ::kill(getpid(), lsig);
+          },
+          kLogFd,
+      };
+      if (bsd_aio::call(n, a, &r, kAioOps)) return r;
       ILOG(kMissing, "bsd %s (%d)", bsd_name(n), n);
       return Sys::fail(d::ENOSYS_);
     }

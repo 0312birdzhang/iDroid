@@ -158,9 +158,9 @@ func TestDNSJob(t *testing.T) {
 // `fwprep job` restores previously pruned jobs and extensions without a firmware install.
 // v7 predates eager chronod, v10 still disabled photoanalysisd, v11 siriactionsd and linkd,
 // v12 intelligentroutingd and generativeexperiencesd, v13 kept the iPad's fairplayd.A2, v14
-// the App Store's daemons, and v15 duetexpertd and mobileassetd.
+// the App Store's daemons, v15 duetexpertd and mobileassetd, and v16 the CarPlay services.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -384,9 +384,9 @@ func TestDisableDaemonsPreservesExistingOnFailure(t *testing.T) {
 	}
 }
 
-// A watch's root gets its cache's patches of this version once; a phone's root is left alone,
-// and so is a watch's root that has no cache yet.
-func TestWatchCachePatchesAreRefreshedOnce(t *testing.T) {
+// A root gets its cache's patches of this version once, a phone's where its cache is (the OS
+// cryptex) and a watch's too; a root that has no cache yet is left alone.
+func TestCachePatchesAreRefreshedOnce(t *testing.T) {
 	mk := func(product string, cache bool) string {
 		root := t.TempDir()
 		cs := filepath.Join(root, "System/Library/CoreServices")
@@ -402,6 +402,9 @@ func TestWatchCachePatchesAreRefreshedOnce(t *testing.T) {
 		}
 		if cache {
 			dir := filepath.Join(root, "System/Library/Caches/com.apple.dyld")
+			if product == "iPhone OS" {
+				dir = filepath.Join(root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
+			}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -421,13 +424,14 @@ func TestWatchCachePatchesAreRefreshedOnce(t *testing.T) {
 		cache   bool
 		want    string
 	}{
-		{"iPhone OS", true, ""},
+		{"iPhone OS", false, ""},
+		{"iPhone OS", true, phoneCachePatchVersion},
 		{"Watch OS", false, ""},
 		{"Watch OS", true, watchCachePatchVersion},
 	} {
 		root := mk(c.product, c.cache)
 		for i := 0; i < 2; i++ {
-			if err := refreshWatchCachePatches(root); err != nil {
+			if err := refreshCachePatches(root); err != nil {
 				t.Fatalf("%s cache=%v: %v", c.product, c.cache, err)
 			}
 		}
@@ -1430,7 +1434,7 @@ func TestEnsureMacDNSJob(t *testing.T) {
 				"Label":            "com.apple.mDNSResponder.reloaded",
 				"ProgramArguments": []any{"/usr/sbin/mDNSResponder"},
 				"MachServices": map[string]any{
-					"com.apple.dnssd.service":        true,
+					"com.apple.dnssd.service":         true,
 					"com.apple.mDNSResponder.control": true,
 				},
 			},
@@ -1882,4 +1886,43 @@ func TestRefreshMacDefaultWallpaper(t *testing.T) {
 			t.Errorf("expected no stamp when asset absent (err=%v)", err)
 		}
 	})
+}
+
+func TestCarPlayJobsOnDemand(t *testing.T) {
+	labels := []string{"com.apple.accessoryd", "com.apple.caraccessoryd", "com.apple.carkitd", "com.apple.rapportd"}
+	for _, watch := range []bool{false, true} {
+		jobs := map[string]any{}
+		old := map[string]any{}
+		for _, label := range labels {
+			old[label] = true
+			jobs[label] = map[string]any{"Label": label, "RunAtLoad": true, "KeepAlive": true,
+				"MachServices": map[string]any{"test.service": true}}
+		}
+		pruneLaunchdDocFor(map[string]any{"LaunchDaemons": jobs}, watch)
+		db := t.TempDir()
+		path := filepath.Join(db, "disabled.plist")
+		if err := writePlist(path, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := disableDaemons(db, watch); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var overrides map[string]any
+		if _, err := plist.Unmarshal(raw, &overrides); err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range labels {
+			job, present := jobs[label].(map[string]any)
+			if present == watch || (overrides[label] == true) != watch {
+				t.Errorf("watch=%t inconsistent job and override for %s", watch, label)
+			}
+			if present && (job["MachServices"] == nil || job["RunAtLoad"] != nil || job["KeepAlive"] != nil) {
+				t.Errorf("%s was not retained on demand", label)
+			}
+		}
+	}
 }

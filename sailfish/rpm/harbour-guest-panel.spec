@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.7.1
-Release:    1
+Release:    15
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -112,6 +112,48 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/reims-graphics.bundle
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.7.1-15
+- Paint an opaque background behind the IPA picker and installation status.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-14
+- Keep the floating menu input region below the Wayland message limit.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-13
+- Open the picker outside page transitions and time the first received frame.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-12
+- Merge upstream 184e10e and fix floating actions, picker navigation and progress.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-11
+- Restore IPA installation to the guest overlay with a lazy native Sailfish picker.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-10
+- Queue IPA files from the native Sailfish picker below Start and keep only Home in the guest overlay.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-9
+- Verify RFCOMM encryption size on the same Bluetooth link via L2CAP.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-8
+- Exercise the connected Wi-Fi BSS snapshot through the guest current-network query.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-7
+- Publish the connected BSS for guest CURRENT_NETWORK queries.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-6
+- Add per-boot wireless CarPlay selection and prime Wi-Fi before launchd.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-5
+- Build the Android GPU host with external display scaler support.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-4
+- Encode CarPlay NV12 frames through a private Sailfish AVC service.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-3
+- Add opt-in BlueZ incoming iAP profile and virtual SDP and RFCOMM channels.
+
+* Mon Dec 14 2026 iOS Panel - 0.7.1-2
+- Experimental CarPlay kernel and optional ConnMan Wi-Fi bridge.
+
 * Mon Dec 14 2026 iOS Panel - 0.7.1-1
 - Merge v0.7.1 and open a solid full-screen IPA list directly from the panel.
 

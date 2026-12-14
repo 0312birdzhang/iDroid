@@ -20,6 +20,7 @@
 #include "hostlink.h"
 #include "identity.h"
 #include "torch.h"
+#include "wifi.h"
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
@@ -39,15 +40,16 @@ using namespace idroid;
 
 namespace idroid {
 char g_exe_path[1024];
+bool g_ble_bridge = false;
 }
 
 namespace {
 
 void usage() {
   fprintf(stderr,
-          "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
-          "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "
+          "usage: ikernel --root DIR [--android-bluetooth|--usb-bluetooth] [--ble-bridge] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+          "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+          "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -57,7 +59,7 @@ uint32_t parse_log(const char* s) {
   struct { const char* n; Log l; } kNames[] = {
       {"trap", Log::kTrap}, {"missing", Log::kMissing}, {"load", Log::kLoad},
       {"vm", Log::kVm}, {"path", Log::kPath}, {"enter", Log::kEnter}, {"caller", Log::kCaller},
-      {"frames", Log::kFrames}};
+      {"frames", Log::kFrames}, {"bluetooth", Log::kBluetooth}};
   char buf[256];
   snprintf(buf, sizeof buf, "%s", s);
   for (char* tok = strtok(buf, ","); tok; tok = strtok(nullptr, ","))
@@ -91,6 +93,7 @@ int main(int argc, char** argv) {
   const char* scratch = nullptr;
   const char* battery_socket = nullptr;
   const char* torch_socket = nullptr;
+  const char* wifi_socket = nullptr;
   int first_pid = -1;
   const char* envs[64];
   int nenv = 0;
@@ -100,10 +103,16 @@ int main(int argc, char** argv) {
   int i = 1;
   for (; i < argc && argv[i][0] == '-'; ++i) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
+    else if (!strcmp(argv[i], "--ble-bridge")) g_ble_bridge = true;
+    else if (!strcmp(argv[i], "--android-bluetooth")) setenv("IDROID_BT_CONTROLLER", "panel", 1);
+    else if (!strcmp(argv[i], "--usb-bluetooth")) setenv("IDROID_BT_CONTROLLER", "panel-usb", 1);
     else if (!strcmp(argv[i], "--log") && i + 1 < argc) g_log_mask |= parse_log(argv[++i]);
     else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
-    else if (!strcmp(argv[i], "--guest-env") && i + 1 < argc && proc::g_nguest_env < 16)
+    else if ((!strcmp(argv[i], "--guest-env") || !strcmp(argv[i], "--system-env")) && i + 1 < argc &&
+             proc::g_nguest_env < 16) {
+      proc::g_guest_env_all[proc::g_nguest_env] = argv[i][2] == 's';
       proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
+    }
     else if (!strcmp(argv[i], "--probe-after") && i + 1 < argc) g_probe_after = static_cast<uint32_t>(atoi(argv[++i]));
     else if (!strcmp(argv[i], "--poke") && i + 1 < argc) {
       char* end;
@@ -139,6 +148,7 @@ int main(int argc, char** argv) {
       if (deg == 0 || deg == 90 || deg == 180 || deg == 270) iokit::g_touch_rotate = deg;
     }
     else if (!strcmp(argv[i], "--torch-socket") && i + 1 < argc) torch_socket = argv[++i];
+    else if (!strcmp(argv[i], "--wifi-socket") && i + 1 < argc) wifi_socket = argv[++i];
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation
       // takes its display's beat from its default (60 a second) or from this variable of its
@@ -153,6 +163,7 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+    else if (!strcmp(argv[i], "--gpu-only") && i + 1 < argc) gpu::allow_only(argv[++i]);
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
@@ -208,9 +219,13 @@ int main(int argc, char** argv) {
   shm::init();
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
+  wifi::init();
+  if (wifi_socket) wifi::enable();
   iokit::init();
   if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
     logf("ikernel: battery link: no initial reading");
+  if (wifi_socket && hostlink::serve_wifi(wifi_socket) && !wifi::wait_for_report())
+    logf("ikernel: wifi link: no initial reading");
   torch::init();  // before the first fork: shared torch state and requests
   if (torch_socket) hostlink::serve_torch(torch_socket);
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,10 +46,11 @@ const (
 )
 
 type codePatch struct {
-	addr   uint64
-	expect []uint32
-	words  []uint32
-	sum    string // the SHA-256, in hex, of the bytes that words replaces
+	cpuSubcache string // when set, validate here and apply privately on the CPU only
+	addr        uint64
+	expect      []uint32
+	words       []uint32
+	sum         string // the SHA-256, in hex, of the bytes that words replaces
 }
 
 func branch(from, to uint64) uint32 { return 0x14000000 | uint32(((to-from)>>2)&0x3FFFFFF) }
@@ -58,11 +60,68 @@ func cbz64(from uint64, n uint32, to uint64) uint32 {
 	return 0xB4000000 | uint32(((to-from)>>2)&0x7FFFF)<<5 | n&0x1F
 }
 
+// Guard the whole instruction range without embedding firmware excerpts.
+var screenPatchDigests = map[uint64][]string{
+	0x19746F2F4: {"33db5cbb09656988e94e956aa7677cd178c424e4f66dbeb2a53a9a4178711273"},
+	0x19746F450: {"f22963d27f3e5e24710c0ae930d390993707501b391e6a83fa4a9d31ee9ede98"},
+	0x197471A64: {"1a6e5ebe682449e2071f7baf5ac72959294721cc1bea3d92ad799a25bcf6e7d8"},
+	0x197471A70: {
+		"54f8929917a71f4cd88a335dfb8239a0c69b2cd639640c37e6a65875d7f0dd18",
+		"3a3107c79b5a315a449376f25c0081f774c45cbb28e6c66ea8b1bb63d7e0993a", // v1-v4 CompleteFrames
+	},
+	screenAdapterAddress: {
+		"ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7", // clean padding
+		"2a269742ab5b16c7506ed147cdcbffc688b2b79531097d93beee4f619ed158a9", // screen v3
+		"0b15a7d47caf6371b6aa88dec2d0cecdd4bf01bbd24cf653b4f642a123932c74", // screen v4
+	},
+}
+
+// Reserve the same amount across revisions, including trailing zeros.
+// A shorter replacement must never leave an old tail in executable memory.
+const screenAdapterAddress = 0x1980F5000
+
+func screenAdapterWords() []uint32 {
+	words := make([]uint32, 4096/4)
+	if len(screenAdapter) == 0 || len(screenAdapter) > len(words) {
+		panic("invalid screen adapter length")
+	}
+	copy(words, screenAdapter)
+	return words
+}
+
 // Code patches, by unslid address (a patch already made is left; expect, where given, is
 // what must be there otherwise, and so is what sum is of: the way to check the firmware's
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
 var codePatches = []codePatch{
+	// Screen streaming, 24B156. The ftvc wrapper expects hardware DPB metadata
+	// that H264SW does not supply. It discards even changed reference frames.
+	// Select avc1 only for ftvc, keep other FourCCs, and request IOSurface
+	// backing for the screen pool so the virtual framebuffer can acquire it.
+	{addr: 0x19746F2F4, words: []uint32{
+		0x528ECC68, 0x72ACCE88, 0x6B08007F, // compare w3 with ftvc
+		0x528C6628, 0x72AC2EC8, 0x1A830103, 0xB9013A63, // select and store
+	}},
+	// Use the public RealTime hint instead of the hardware usage preset
+	// for screen streaming. Keep the session in x0 and pass CFBooleanTrue.
+	{addr: 0x19746F450, words: []uint32{
+		0xF024AD28, 0xF944C501, // x1 = kVTCompressionPropertyKey_RealTime
+		0xB0246928, 0xF9406502, // x2 = kCFBooleanTrue
+		0x80000000 | branch(0x19746F460, 0x19810E210), // VTSessionSetProperty
+	}},
+	// 24B156 screen VTCompressionSessionEncodeFrame call only. Supply
+	// the callback refCon as argument 7. The adapter lives in verified
+	// zero padding of the .06 executable mapping's 16 KiB header page.
+	// It calls VTCompressionSessionEncodeFrame itself on fallback.
+	{addr: screenAdapterAddress, words: screenAdapterWords()},
+	{addr: 0x197471A64, words: []uint32{
+		0xAA1303E6, 0x80000000 | branch(0x197471A68, screenAdapterAddress),
+	}},
+	// The adapter completes software submissions itself. Keep x21 as
+	// the EncodeFrame status and preserve both source ownership paths.
+	{addr: 0x197471A70, words: []uint32{
+		0x35000440, branch(0x197471A74, 0x197471AFC), insnNop, insnNop, insnNop,
+	}},
 	// QuartzCore: no Metal device exists, so the window server composites in software.
 	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
 	// (the CPU renderer every server carries); render_update/render_surface take whatever
@@ -104,6 +163,75 @@ var codePatches = []codePatch{
 		words: []uint32{0x949AE3BA}}, // bl internalSWContextWithOptions:
 	{addr: 0x1A59AD100, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
 		words: []uint32{0xD503201F}}, // tbz -> nop
+	// QuartzCore: what the window server tells the apps of its display. Bit 3 of its flags is
+	// "extended colours", and CADisplay makes the gamut of it that UIKit's traits give: P3, or
+	// sRGB. With the 8-bit framebuffer asked for (CAEnableDeepFramebuffer, data.go) the bit is
+	// off, as it also chooses the framebuffer's format. But the display has the gamut
+	// (HasExtendedColorDisplay; an iPad's too, whose cache has this QuartzCore at the same
+	// addresses), and the firmware's pictures are thinned for it: 4,352 in 138 of iOS 27.2.1's
+	// catalogues are there for P3 alone, and an app that asks for sRGB gets nil. Journal ends on
+	// that as it opens. So the copy that is sent has the bit, and the server's own stays:
+	// ldr x9, [x8, #688] (this word and the next in one); orr x9, x9, #8;
+	// str x9, [x20, #8856]; nop.
+	{addr: 0x1843DA054, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
+		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
+	// PosterBoard _imageForView: builds CARenderer options with a Metal command
+	// queue. Without a device that queue is nil and NSDictionary raises (#1343).
+	{addr: posterPC, cpuSubcache: ".36", sum: "b0231dcf2ed0a506533eed70b809c2644cbfa6f3719e1a3270c6dd7bf5f69915",
+		words: posterSnapshot()},
+	// _FBSSnapshot: request standard gamut (mov w2, #0 for
+	// kCASnapshotFormatWideGamut). The software window server fails to
+	// render the wide surface, leaving a transparent but cacheable image.
+	{addr: 0x1A88B49DC, cpuSubcache: ".11", sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+		words: []uint32{0x52800002}},
+	// +[PUIImageOnDiskFormat defaultFormat]: use the framework's png
+	// format. The software compositor cannot display ASTC snapshots.
+	{addr: 0x1B409055C, cpuSubcache: ".13", sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
+		words: []uint32{branch(0x1B409055C, 0x1B40E8F5C)}},
+	// PRSCodableImage: use UTTypePNG instead of UTTypeHEIC for a new bitmap.
+	// HEVC encoding fails with -12782, leaving Settings with no image to decode.
+	// adrp/add x8, UTTypePNG (0x1E0BDCCE0), before the existing load.
+	{addr: 0x1C60B3DC0, cpuSubcache: ".17", sum: "4eef8fc7e52ca4aff89ea1862559cc88a4908aee046a2c448b11deb7391ecec6",
+		words: []uint32{0xB00D5948, 0x91338108}},
+}
+
+const posterPC = 0x222D56470
+
+// 24B156 PBFHomeScreenPreviewImageBuilder holds the view in x24, its scale in
+// d8 and its pixel dimensions in d9/d10. Draw its layer into a UIKit bitmap
+// at that scale. Hand the retained UIImage in x28 to the usual return path.
+// API names and calling conventions from UIKit, QuartzCore and the arm64 ABI.
+func posterSnapshot() []uint32 {
+	var w []uint32
+	pc := func() uint64 { return posterPC + 4*uint64(len(w)) }
+	emit := func(words ...uint32) { w = append(w, words...) }
+	addr := func(r uint32, a uint64) { // adrp + add
+		d := uint32((a >> 12) - (pc() >> 12))
+		emit(0x90000000|(d&3)<<29|((d>>2)&0x7ffff)<<5|r, 0x91000000|uint32(a&4095)<<10|r<<5|r)
+	}
+	call := func(a uint64) {
+		if delta := int64(a - pc()); delta >= -1<<27 && delta < 1<<27 {
+			emit(branch(pc(), a) | 0x80000000)
+		} else {
+			addr(16, a)
+			emit(0xd63f0200) // blr x16
+		}
+	}
+	emit(0x1E681920, 0x1E681941, 0x1E604102, 0x52800000) // d9/d8, d10/d8, d8, NO
+	call(0x184AE2858)                                    // UIGraphicsBeginImageContextWithOptions
+	call(0x1847FD4B8)                                    // UIGraphicsGetCurrentContext
+	emit(0xAA0003F3, 0xAA1803E0)                         // save context, view
+	call(0x228006900)                                    // layer
+	emit(0xAA1303E2)
+	addr(1, 0x1F54430A6) // renderInContext:
+	call(0x228000800)    // objc_msgSend
+	call(0x184AE2860)    // UIGraphicsGetImageFromCurrentImageContext
+	call(0x22813F330)    // objc_claimAutoreleasedReturnValue
+	emit(0xAA0003FC)
+	call(0x1849505FC) // UIGraphicsEndImageContext
+	call(0x22813F3D0) // objc_release_x24
+	emit(branch(pc(), 0x222D566B4))
+	return w
 }
 
 var le = binary.LittleEndian
@@ -242,6 +370,8 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // LDAPR (RCpc, Armv8.3) becomes LDAR, whose ordering is stronger, only for a host without
 // RCpc (Options.Ldar): on one that has it LDAR would be the slower. The cache has some
 // 166,000 of them.
+// A host without LSE2 (Options.NoLse2) gets one check in each copy of objc_msgSend: see
+// emptySlotCheck.
 // Only instruction sections are looked at: the cache's executable mappings also hold
 // strings and constants, which a pattern of 19 fixed bits would match now and then.
 const (
@@ -275,7 +405,51 @@ const (
 	ldaprMask      = 0x3FFFFC00
 	ldapr          = 0x38BFC000 // LDAPR{B,H} Wt/Xt, [Xn] (size in bits 31:30)
 	ldar           = 0x08DFFC00 // LDAR{B,H} Wt/Xt, [Xn]
+	bucketLoad     = 0xA8FF25B1 // LDP X17, X9, [X13], #-16
+	bucketCompare  = 0xEB01013F // CMP X9, X1
+	bucketSign     = 0xCA01014A // EOR X10, X10, X1
+	branchCondMask = 0xFF00001F
+	branchNE       = 0x54000001 // B.NE label
+	cbzX9          = 0xB4000009 // CBZ X9, label
 )
+
+// emptySlotCheck is what the word at off becomes on a host without LSE2, or 0 where it stays.
+// A method cache's entry is 16 bytes, the method's address and its selector. libobjc fills an
+// empty one with a single STP, and objc_msgSend and its kin read it with a single LDP, with no
+// lock: that needs the 16 bytes to be seen whole, which only LSE2 (Armv8.4) promises. Without
+// it the new selector can be read with the old address, 0, and the call jumps there.
+//
+//	    ldp  x17, x9, [x13], #-16
+//	    cmp  x9, x1
+//	    b.ne next
+//	hit: eor x10, x10, x1    <- becomes cbz x17, miss
+//	    ...
+//	next: cbz x9, miss
+//
+// The EOR is the first half of the value that checks the address's signature. Those checks are
+// in their plain forms (plainPauth), so nothing uses it. The function's second loop branches
+// back to hit, so one check does for both. An address read with no selector goes to miss as it
+// is, and _cache_getImp has such a check of its own. start and end are the section's.
+func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
+	if le.Uint32(b[off:]) != bucketSign || off < start+12 ||
+		le.Uint32(b[off-12:]) != bucketLoad || le.Uint32(b[off-8:]) != bucketCompare {
+		return 0
+	}
+	target := func(at uint64, w uint32) uint64 { return at + uint64(int64(int32(w<<8)>>13)*4) } // imm19
+	bne := le.Uint32(b[off-4:])
+	if bne&branchCondMask != branchNE {
+		return 0
+	}
+	next := target(off-4, bne)
+	if next < start || next+4 > end {
+		return 0
+	}
+	cbz := le.Uint32(b[next:])
+	if cbz&branchCondMask != cbzX9 {
+		return 0
+	}
+	return cbz64(off, 17, target(next, cbz))
+}
 
 // plainLdapr is LDAPR's LDAR, or 0 where w is no LDAPR.
 func plainLdapr(w uint32) uint32 {
@@ -383,6 +557,9 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 					}
 					if p == 0 && o.Ldar {
 						p = plainLdapr(w)
+					}
+					if p == 0 && o.NoLse2 {
+						p = emptySlotCheck(b, off, from, from+ssize)
 					}
 					if p != 0 {
 						le.PutUint32(b[off:], p)
@@ -588,10 +765,94 @@ func saveAppsRestore(dir string) error {
 // saveRestoreFiles writes both files for the cache in dir, after its patches were made: a
 // fresh preparation and a later run of the patches alone leave the same two.
 func saveRestoreFiles(dir string) error {
+	if err := saveCPUOverlay(dir); err != nil {
+		return err
+	}
 	if err := saveReplaced(dir); err != nil {
 		return err
 	}
 	return saveAppsRestore(dir)
+}
+
+// The phone and pad have different UIKit addresses. Only the verified phone
+// cache gets these words. As with the watch restore list, ikernel applies
+// them to private mappings, here only when there is no GPU.
+const phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
+const cpuFile = "idroid-cpu"
+
+// Also runs on an existing install from fwprep job. Only read the
+// subcaches the overlay uses, and never rebase or modify them.
+func saveCPUOverlay(dir string) error {
+	const main = "dyld_shared_cache_arm64e"
+	f, err := os.Open(filepath.Join(dir, main))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var uuid [16]byte
+	_, err = f.ReadAt(uuid[:], 0x58)
+	f.Close()
+	if err != nil || hex.EncodeToString(uuid[:]) != phoneCacheUUID {
+		return nil
+	}
+
+	path := filepath.Join(dir, cpuFile)
+	var out strings.Builder
+	fmt.Fprintf(&out, "uuid %s\n", phoneCacheUUID)
+	for _, p := range codePatches {
+		if p.cpuSubcache == "" {
+			continue
+		}
+		if err := checkCPUCode(filepath.Join(dir, main+p.cpuSubcache), p); err != nil {
+			// An app boot can continue after a failed job. Discard a stale overlay.
+			if e := os.Remove(path); e != nil && !os.IsNotExist(e) {
+				return e
+			}
+			return err
+		}
+		for i, w := range p.words {
+			fmt.Fprintf(&out, "%x %08x\n", p.addr+4*uint64(i), w)
+		}
+	}
+	out.WriteString("end\n")
+	if old, err := os.ReadFile(path); err == nil && string(old) == out.String() {
+		return nil
+	}
+	return writeFileAtomic(path, []byte(out.String()))
+}
+
+func checkCPUCode(path string, p codePatch) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	b, err := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	defer syscall.Munmap(b)
+	maps, err := plainMappings(b)
+	if err != nil {
+		return err
+	}
+	size := uint64(len(p.words) * 4)
+	for _, m := range maps {
+		if m.initp&4 != 0 && p.addr >= m.addr && size <= m.size && p.addr-m.addr <= m.size-size {
+			off := m.foff + (p.addr - m.addr)
+			sum := sha256.Sum256(b[off : off+size])
+			if hex.EncodeToString(sum[:]) == p.sum {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s: unexpected CPU patch target at %#x", filepath.Base(path), p.addr)
 }
 
 var activePatches = codePatches
@@ -602,6 +863,10 @@ var activePatches = codePatches
 // for restoreFile - made half way, they would look made already on the next run, and
 // their words could never be kept for ikernel to put back.
 func applyCodePatches(b []byte) (int, error) {
+	return applyPatches(b, activePatches)
+}
+
+func applyPatches(b []byte, patches []codePatch) (int, error) {
 	maps, err := plainMappings(b)
 	if err != nil {
 		return 0, err
@@ -612,14 +877,17 @@ func applyCodePatches(b []byte) (int, error) {
 	}
 	var todo []located
 	done := 0
-	for i := range activePatches {
-		p := &activePatches[i]
+	for i := range patches {
+		p := &patches[i]
+		if p.cpuSubcache != "" {
+			continue
+		}
 		for _, m := range maps {
 			if p.addr < m.addr || p.addr >= m.addr+m.size {
 				continue
 			}
 			off := m.foff + p.addr - m.addr
-			if uint64(len(b))-off < uint64(max(len(p.words), len(p.expect)))*4 {
+			if off > uint64(len(b)) || uint64(len(b))-off < uint64(max(len(p.words), len(p.expect)))*4 {
 				return 0, fmt.Errorf("patch at %#x is out of range", p.addr)
 			}
 			same := true
@@ -627,13 +895,20 @@ func applyCodePatches(b []byte) (int, error) {
 				same = same && le.Uint32(b[off+uint64(i)*4:]) == w
 			}
 			if !same {
+				if want, screen := screenPatchDigests[p.addr]; screen || p.sum != "" {
+					have := sha256.Sum256(b[off : off+uint64(len(p.words))*4])
+					digest := hex.EncodeToString(have[:])
+					if screen && !slices.Contains(want, digest) {
+						return 0, fmt.Errorf("screen encoder at %#x does not match 24B156", p.addr)
+					}
+					if p.sum != "" && digest != p.sum {
+						return 0, fmt.Errorf("patch at %#x: not the code it was made for", p.addr)
+					}
+				}
 				for i, w := range p.expect {
 					if have := le.Uint32(b[off+uint64(i)*4:]); have != w {
 						return 0, fmt.Errorf("patch at %#x: found %#x, not %#x", p.addr, have, w)
 					}
-				}
-				if have := sha256.Sum256(b[off : off+uint64(len(p.words))*4]); p.sum != "" && hex.EncodeToString(have[:]) != p.sum {
-					return 0, fmt.Errorf("patch at %#x: not the code it was made for", p.addr)
 				}
 				todo = append(todo, located{p, off})
 			}
@@ -658,6 +933,7 @@ func applyCodePatches(b []byte) (int, error) {
 type Options struct {
 	Ldar    bool // LDAPR to LDAR: for a host without RCpc
 	NoPauth bool // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
+	NoLse2  bool // objc_msgSend checks for an entry read in halves: for a host without LSE2
 }
 
 // HostOptions are the options for the machine fwprep runs on (the phone, when the app
@@ -673,12 +949,14 @@ func hostOptions(goos, goarch string, hwcap func(uint64) bool) Options {
 	return Options{
 		Ldar:    linux && arm64 && !hwcap(hwcapLRCPC),
 		NoPauth: linux && arm64 && !hwcap(hwcapPACA),
+		NoLse2:  linux && arm64 && !hwcap(hwcapUSCAT),
 	}
 }
 
 const (
 	atHWCap    = 16
 	hwcapLRCPC = 1 << 15
+	hwcapUSCAT = 1 << 25 // LSE2
 	hwcapPACA  = 1 << 30
 )
 
@@ -859,23 +1137,36 @@ func patchCache(dir string) error {
 	return saveRestoreFiles(dir)
 }
 
-// A watch's root prepared by an older fwprep gets the code patches added since, before a
-// boot (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does,
-// once for each version of the list (a patch already made is left). The Data volume is not
-// touched. The phone's roots are left as they are: their list has no patch that a root made
-// by an older fwprep lacks and needs.
-const watchCachePatchVersion = "2\n" // 1: the empty face gallery; 2: appsRestoreFile
+// A root prepared by an older fwprep gets the code patches added since, before a boot
+// (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
+// each version of the list (a patch already made is left). The Data volume is not touched.
+const (
+	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-1\n" // 1: the display's gamut (an iPad's too)
+)
 
-func refreshWatchCachePatches(root string) error {
-	if !isWatch(root) {
-		return nil
+func refreshCachePatches(root string) error {
+	if isMac(root) {
+		return nil // refreshMacCachePatches
 	}
-	dir := filepath.Join(root, "System/Library/Caches/com.apple.dyld")
-	if _, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e")); err != nil {
+	version := phoneCachePatchVersion
+	if isWatch(root) {
+		version = watchCachePatchVersion
+	}
+	dir := ""
+	for _, rel := range []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+		"System/Library/Caches/com.apple.dyld"} {
+		d := filepath.Join(root, rel)
+		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
+			dir = d
+			break
+		}
+	}
+	if dir == "" {
 		return nil // no cache yet: an install prepares it with this list
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
-	if b, err := os.ReadFile(stamp); err == nil && string(b) == watchCachePatchVersion {
+	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
 		return nil
 	}
 	if err := patchCache(dir); err != nil {
@@ -884,7 +1175,7 @@ func refreshWatchCachePatches(root string) error {
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(stamp, []byte(watchCachePatchVersion))
+	return writeFileAtomic(stamp, []byte(version))
 }
 
 const macCachePatchVersion = "mac-2\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune
@@ -960,14 +1251,19 @@ func cacheCmd(args []string) error {
 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	screen := fl.Bool("screen-only", false, "update the screen bridge in a prepared iPhone 24B156 cache")
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
+	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
 	fl.Parse(args)
-	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
+	if fl.NArg() != 1 || (*from != "" && *patchOnly) || (*screen && (*from != "" || *patchOnly)) {
 		usage()
 	}
 	dir := fl.Arg(0)
+	if *screen {
+		return updateScreenCache(dir)
+	}
 	if *patchOnly {
 		return patchCache(dir)
 	}

@@ -7,29 +7,123 @@
 #include <cerrno>
 #include <ifaddrs.h>
 #include <linux/rtnetlink.h>
+#include <net/if.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
 #include "darwin.h"
+#include "log.h"
+#include "network_link.h"
 #include "path.h"
 #include "proc.h"
 #include "trap.h"
+#include "wifi.h"
+#include "wifi_ioctl.h"
+
+namespace idroid { extern char g_exe_path[1024]; }
 
 namespace idroid::trap {
+void wifi_subscribe(int fd, bool enabled);
+void wifi_scan_done();
 namespace {
 namespace d = idroid::darwin;
+
+bool wifi_enabled() {
+  const char* enabled = getenv("IDROID_WIFI");
+  return enabled && !strcmp(enabled, "1");
+}
+
+Sys wireless_ioctl(uint32_t cmd, uint64_t arg) {
+  // The extended request may reserve IFXNAMSIZ rather than IFNAMSIZ
+  // bytes for the name. Accept this form only with a zero name extension.
+  uint8_t raw[48]{};
+  unsigned size = (cmd >> 16) & 0x1fff;
+  if (!copy_in(raw, arg, size)) return Sys::fail(d::EFAULT_);
+  if (memcmp(raw, "en0", 4)) return Sys::fail(d::ENXIO_);
+  constexpr uint8_t extension[8]{};
+  unsigned offset = size == 48 && !memcmp(raw + 16, extension, sizeof extension) ? 24 : 16;
+  wifi::Query req;
+  memcpy(&req, raw + offset, sizeof req);
+  const bool get = (cmd & 255) == 201;
+  bool trusted = !strcmp(g_exe_path, "/usr/sbin/wifid") || !strcmp(g_exe_path, "/usr/libexec/wifid");
+  wifi::Reply result;
+  static thread_local uint8_t scan[4096];
+  static thread_local unsigned count, cursor, cached_cursor;
+  unsigned& position = req.selector == 390 ? cached_cursor : cursor;
+  static thread_local time_t lease;
+  const auto now = time(nullptr);
+  const bool refresh = trusted && ((req.selector == 11 && (!cursor || now < lease || now - lease > 18))
+                                    || (!get && (req.selector == 10 || req.selector == 86)));
+  const bool snapshot = trusted && get && (req.selector == 27 || req.selector == 254 || req.selector == 103 || req.selector == 390);
+  uint8_t observed[4096];
+  unsigned observed_count = 0;
+  auto link = snapshot ? wlan_state(&observed, &observed_count)
+                       : refresh ? wlan_state(&scan, &count) : wlan_state();
+  if (req.selector == 51) {
+    const char* region = getenv("IDROID_WIFI_COUNTRY");
+    if (region && strlen(region) == 2) memcpy(link.country, region, 2);
+  }
+  if (refresh) { cursor = 0; lease = now; }
+  if (trusted && ((!get && (req.selector == 10 || req.selector == 86)) || (get && req.selector == 390 && observed_count <= 1))) {
+    // Coalesce demand until the authenticated companion consumes it.
+    char file[path::kMax + 32];
+    snprintf(file, sizeof file, "%s/../wlan-refresh", path::root());
+    int fd = open(file, O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC|O_WRONLY|O_NONBLOCK, 0600);
+    if (fd >= 0) close(fd);
+  }
+  unsigned next = position;
+  int error = get ? wifi::query(req, link, trusted, result, snapshot ? observed : scan,
+                                snapshot ? observed_count : count, &next,
+                                snapshot ? observed + 64 * observed_count : scan + 64 * count)
+                  : wifi::set(req, trusted, scan, count, &next);
+  if (!error && result.length && !copy_out(req.buffer, result.payload, result.length)) error = d::EFAULT_;
+  if (!error && get) {
+    uint32_t value = result.length ? result.length : result.scalar;
+    if (!copy_out(arg + offset + (result.length ? 8 : 4), &value, sizeof value)) error = d::EFAULT_;
+  }
+  if (!error) position = next;
+  if (!error && !get && (req.selector == 10 || req.selector == 86)) wifi_scan_done();
+  if (error == d::EIO_ && (req.selector == 390 || req.selector == 11)) {
+    position = 0;
+    if (req.selector == 390) error = d::ENOENT_;
+  }
+  // Log only interface metadata, never the value or contents of a request.
+  static std::atomic<unsigned> counts[2048]{};
+  if (log_on(Log::kMissing) && counts[(get ? 0 : 1024) + (req.selector % 1024)].fetch_add(1, std::memory_order_relaxed) < 4)
+    logf("wifi-ioctl %s cmd=%#x off=%u op=%u len=%u daemon=%d err=%d", get ? "get" : "set", cmd, offset,
+         req.selector, req.length, trusted, error);
+  return error ? Sys::fail(error) : Sys::ok();
+}
 
 struct NetIfInfo {
   uint32_t addr = 0, mask = 0, gateway = 0;  // network byte order
   bool has_default = false;
-  int flags() const { return addr ? 0x8863 : 0x8822; }
+  NetworkLink link{};
+
+  // Legacy panels have no transport metadata. A concurrent local-only Wi-Fi
+  // is not evidence that the Android default route uses that network.
+  void classify_legacy_link() {
+    if ((link.flags & 4) || !addr || !wifi_enabled()) return;
+    const auto wlan = wlan_state();
+    if (!wlan.connected || wlan.ipv4 != addr) return;
+    if (link.index() && wlan.index != link.index()) return;
+    link.flags |= 6;  // transport known and direct Wi-Fi (NetworkLink.java)
+  }
 };
+
+int en0_flags(const NetIfInfo& info) {
+  bool up = info.addr != 0;
+  if (!up && idroid::wifi::enabled()) up = idroid::wifi::powered();
+  return up ? 0x8863 : 0x8822;
+}
 
 // Without a panel (shell and local targets), ask Linux for this route. A direct
 // route, e.g. a cellular link, need not have a gateway. Never guess one from the IP.
@@ -105,8 +199,10 @@ NetIfInfo net_if_info() {
       if (entry[0] != info.addr) continue;
       info.mask = entry[1];
       info.gateway = entry[2];
-      info.has_default = entry[3] != 0;
+      info.link.flags = ntohl(entry[3]);
+      info.has_default = info.link.routed();
       fclose(f);
+      info.classify_legacy_link();
       return info;
     }
     fclose(f);
@@ -128,6 +224,7 @@ NetIfInfo net_if_info() {
   }
   if (!found) return {};
   info.gateway = gateway_to(dest, info.addr, info.has_default);
+  info.classify_legacy_link();
   return info;
 }
 
@@ -245,7 +342,7 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
 
   append_if(1, "lo0", 0x18 /* IFT_LOOP */, 0x8049, 16384, nullptr, 0, true,
             htonl(0x7f000001u), htonl(0xff000000u), false);
-  append_if(4, "en0", 0x06 /* IFT_ETHER */, info.flags(), 1500, kEn0Mac, 6,
+  append_if(4, "en0", 0x06 /* IFT_ETHER */, en0_flags(info), 1500, kEn0Mac, 6,
             info.addr != 0, info.addr, info.mask, info.mask != UINT32_MAX);
 
   return read_blob(out.data(), out.size(), oldp, oldlenp);
@@ -315,7 +412,7 @@ Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
     uint8_t* p = dst.data() + base;
     const char* ifn = (idx == 1) ? "lo0" : "en0";
     memcpy(p, ifn, strlen(ifn));
-    uint32_t flags = (idx == 1) ? 0x8049u : static_cast<uint32_t>(info.flags());
+    uint32_t flags = (idx == 1) ? 0x8049u : static_cast<uint32_t>(en0_flags(info));
     memcpy(p + 20, &flags, 4);
     uint8_t* d = p + 52;
     d[0] = (idx == 1) ? 0x18 : 0x06;  // ifi_type (IFT_LOOP / IFT_ETHER)
@@ -342,7 +439,7 @@ Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
 
 }  // namespace
 
-bool net_ipv4_route() { return ipv4_source(htonl(0xc0000201)) != 0; }
+uint32_t net_ipv4_source() { return ipv4_source(htonl(0xc0000201)); }
 
 Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
   if (n == 6 && name[1] == 17 && name[2] == 0) {  // PF_ROUTE
@@ -391,6 +488,36 @@ Sys interface_list(uint64_t arg) {
   return copy_out(arg, &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
+// Only map a guest interface to the current source address. Never accept
+// arbitrary host indices from a guest. Older panels omit the host index.
+uint32_t net_host_index(uint32_t guest) {
+  if (guest == 1) return if_nametoindex("lo");
+  if (guest != 4) return 0;
+  auto info = net_if_info();
+  if (!info.addr) return 0;
+  if (info.link.index()) return info.link.index();
+  ifaddrs* list = nullptr;
+  if (getifaddrs(&list)) return 0;
+  uint32_t index = 0;
+  for (auto* i = list; i; i = i->ifa_next) {
+    if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET &&
+        reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr == info.addr) {
+      index = if_nametoindex(i->ifa_name);
+      break;
+    }
+  }
+  freeifaddrs(list);
+  return index;
+}
+
+uint32_t net_guest_index(uint32_t host_index) {
+  if (!host_index) return 0;
+  if (host_index == net_host_index(1)) return 1;
+  return host_index == net_host_index(4) ? 4 : 0;
+}
+
+uint32_t net_functional_type() { return net_if_info().link.functional(); }
+
 bool net_loopback(const sockaddr_storage& addr);
 
 // SIOCGCONNINFO64 (XNU bsd/sys/socket_private.h, so_cinforeq64). Only
@@ -422,6 +549,10 @@ Sys connection_info(int fd, uint64_t arg) {
   req.error = 0;
   req.aux_type = req.aux_len = 0;
   auto address = [](sockaddr_storage& sa, socklen_t size, uint64_t ptr, uint32_t& len) {
+    if (sa.ss_family == AF_INET6) {
+      auto& scope = reinterpret_cast<sockaddr_in6&>(sa).sin6_scope_id;
+      scope = net_guest_index(scope);
+    }
     auto* bytes = reinterpret_cast<uint8_t*>(&sa);
     uint8_t family = sa.ss_family == AF_INET ? 2 : 30;
     bytes[0] = static_cast<uint8_t>(size);
@@ -435,7 +566,21 @@ Sys connection_info(int fd, uint64_t arg) {
   return Sys::ok();
 }
 
+bool net_en0_ipv4(uint32_t* addr, uint32_t* mask) {
+  NetIfInfo info = net_if_info();
+  if (addr) *addr = info.addr;
+  if (mask) *mask = info.mask;
+  return info.addr != 0;
+}
+
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
+  if (cmd == 0x800c6502u && wifi_enabled() && !strcmp(g_exe_path, "/usr/sbin/wifid")) {
+    uint32_t filter[3]{};
+    if (!copy_in(filter, arg, sizeof filter)) { *out = Sys::fail(d::EFAULT_); return true; }
+    wifi_subscribe(fd, filter[0] == 1 && filter[1] == 6 && filter[2] == 1);
+    if (log_on(Log::kMissing))
+      logf("wifi-filter fd=%d vendor=%u class=%u subclass=%u", fd, filter[0], filter[1], filter[2]);
+  }
   if (cmd == 0xc0407398u) {
     *out = connection_info(fd, arg);
     return true;
@@ -451,6 +596,10 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     *out = interface_list(arg);
     return true;
   }
+  if (wifi::wireless_cmd(cmd) && wifi_enabled()) {
+    *out = wireless_ioctl(cmd, arg);
+    return true;
+  }
   // A single ifreq (or the same name prefix in the larger requests).
   char name[17] = {};
   if (!copy_in(name, arg, 16)) { *out = Sys::fail(d::EFAULT_); return true; }
@@ -463,7 +612,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   int32_t mtu = lo ? 16384 : 1500;
   switch (cmd) {
     case 0xc0206911u:  // SIOCGIFFLAGS
-      return answer(static_cast<int16_t>(lo ? 0x8049 : net_if_info().flags()));
+      return answer(static_cast<int16_t>(lo ? 0x8049 : en0_flags(net_if_info())));
     case 0xc0206922u: {  // SIOCGIFDSTADDR: Ethernet is not point-to-point
       if (!lo) { *out = Sys::fail(d::EADDRNOTAVAIL_); return true; }
       uint8_t sa[16];
@@ -514,12 +663,13 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     case 0xc02069d9u: return answer(uint64_t{1});  // SIOCGIFGENERATIONID
     case 0xc02069a0u: return answer(uint32_t{0});  // SIOCGIFEXPENSIVE
     case 0xc020699fu: {  // SIOCGIFTYPE: IFT, family, subfamily (ANY)
-      uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, 0};
+      // IFNET_SUBFAMILY_WIFI (XNU bsd/net/kpi_interface.h).
+      uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, !lo && (idroid::wifi::enabled() || wifi_enabled() || net_if_info().link.wifi()) ? 3u : 0u};
       return answer(kind);
     }
     // The functional classification is the one Network.framework already gets
     // from NECP COPY_INTERFACE. It is independent of the Ethernet medium.
-    case 0xc02069adu: return answer(lo ? 1u : 3u);  // SIOCGIFFUNCTIONALTYPE
+    case 0xc02069adu: return answer(lo ? 1u : net_functional_type());  // SIOCGIFFUNCTIONALTYPE
     case 0xc02c6938u:  // SIOCGIFMEDIA
     case 0xc02c6948u: {  // SIOCGIFXMEDIA
       if (lo) { *out = Sys::fail(d::ENXIO_); return true; }
@@ -529,12 +679,13 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
         *out = Sys::fail(d::EFAULT_);
         return true;
       }
-      constexpr int32_t media = 0x20;  // IFM_ETHER | IFM_AUTO
+      const auto info = net_if_info();
+      int32_t media = (idroid::wifi::enabled() || wifi_enabled() || info.link.wifi()) ? 0x80 : 0x20;  // IFM_IEEE80211 or IFM_ETHER, AUTO
       if (count > 0 && list && !copy_out(list, &media, sizeof media)) {
         *out = Sys::fail(d::EFAULT_);
         return true;
       }
-      bool up = net_if_info().addr != 0;
+      bool up = wifi_enabled() ? wlan_state().connected : info.addr != 0 || (idroid::wifi::enabled() && idroid::wifi::associated());
       int32_t result[] = {media, 0, up ? 3 : 1, up ? media : 0, 1};
       return answer(result);
     }

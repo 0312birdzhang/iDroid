@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QQuickView>
+#include <QVariantList>
 #include <QWindow>
 
 #include "ipa-installer.h"
@@ -13,8 +14,9 @@ class HomeOverlay : public QObject {
     Q_OBJECT
 public:
     explicit HomeOverlay(QWindow* panel);
+    ~HomeOverlay() override;
     void setEnabled(bool enabled);
-    Q_INVOKABLE void setButtonRects(qreal homeX, qreal ipaX, qreal y, qreal size);
+    Q_INVOKABLE void setButtonRects(const QVariantList& rects);
     Q_INVOKABLE void savePosition(qreal x, qreal y);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openIpaPicker();
@@ -30,10 +32,12 @@ protected:
 private:
     void updateVisibility();
     void applyRegions();
+    void ensureIpaPicker();
     QWindow* panel;
-    QQuickView view;
     IpaInstaller ipaInstaller;
-    QQuickView ipaPickerView;
-    bool enabled = false;
+    QQuickView view;
+    QString ipaRoot;
+    QQuickView* ipaPickerView = nullptr;
     bool ipaPickerOpen = false;
+    bool enabled = false;
 };

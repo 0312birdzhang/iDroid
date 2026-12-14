@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "camera-link.h"
+#include "wlan-link.h"
+#include "radio-link.h"
 #include "direct-display.h"
 #include "firmware-setup.h"
 #include "host-hardware.h"
@@ -11,6 +13,7 @@
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QCryptographicHash>
+#include <QUuid>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QExposeEvent>
@@ -27,6 +30,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QQuickView>
 #include <QSaveFile>
 #include <QScreen>
@@ -144,11 +148,11 @@ void stopProcess(QProcess& process, int timeout) {
     }
 }
 
-QString runFwprep(const QStringList& arguments) {
+QString runFwprep(const QStringList& arguments, int timeout = 10000) {
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
     process.start(packagedFwprep(), arguments, QIODevice::ReadOnly);
-    if (!process.waitForFinished(10000)) {
+    if (!process.waitForFinished(timeout)) {
         const QString error = process.errorString();
         stopProcess(process, 500);
         return error;
@@ -285,6 +289,9 @@ public:
         gpuProbe.stop();
         retry.stop();
         stopProcess(guest, 1000);
+        stopProcess(avc, 500);
+        radio.stop();
+        wlan.stop();
         cameraThread.quit();
         cameraThread.wait();
         stopProcess(gpuHost, 3000);
@@ -292,6 +299,7 @@ public:
     }
 
     void start(const QString& directory, const QString& installed, RenderMode mode) {
+        bootClock.start();
         homeOverlay.setEnabled(true);
         const QDir firmwareDir(installed);
         firmware = firmwareDir.absolutePath();
@@ -308,10 +316,22 @@ public:
             fail(localized("Could not lock the prepared iOS system.", "无法独占当前 iOS 系统。"));
             return;
         }
+        if (qgetenv("IDROID_IAP_IN") == "1") {
+            const QDir cacheDir(root + QStringLiteral("/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"));
+            if (!cacheDir.canonicalPath().startsWith(QDir(root).canonicalPath() + QLatin1Char('/'))) {
+                fail(localized("Invalid screen cache directory.", "屏幕缓存目录无效。"));
+                return;
+            }
+            if (!QFileInfo(cacheDir.filePath(QStringLiteral("idroid-screen-v6"))).isFile()) {
+                const QString error = runFwprep({QStringLiteral("cache"), QStringLiteral("-screen-only"), cacheDir.path()}, -1);
+                if (!error.isEmpty()) { fail(error); return; }
+            }
+        }
         // Install the bridge and register its Mach service before starting launchd.
         const QString dnsError = prepareDaemon(root, dnsDaemon);
         const QString ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
         const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
+        if (!jobError.isEmpty() && qgetenv("IDROID_IAP_IN") == "1") { fail(jobError); return; }
         if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
         else qWarning() << "IPA installer unavailable" << ipaError << jobError;
         if (dnsError.isEmpty())
@@ -562,6 +582,7 @@ private:
         cameraSocket = socketPath;
         CameraLink* link = bridge.release();
         link->setVisible(isVisible());
+        qRegisterMetaType<QWindow::Visibility>("QWindow::Visibility");
         connect(this, &QWindow::visibilityChanged, link, [link](QWindow::Visibility state) {
             link->setVisible(state != QWindow::Hidden && state != QWindow::Minimized);
         });
@@ -602,31 +623,53 @@ private:
             arguments << QStringLiteral("--gpu") << gpuSocket;
             if (appsOnlyGpu) {
                 arguments << QStringLiteral("--gpu-not") << QStringLiteral("backboardd")
-                          << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
+                          << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
                 qInfo("iOS panel: native Vulkan for applications, CPU compositor");
             }
             if (cameraSocket.isEmpty()) arguments << QStringLiteral("--gpu-not") << QStringLiteral("cameracaptured");
-            arguments << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_PRECOMPILED_PIPELINES=1")
-                      << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_COMPRESSED_CG_IMAGES=1")
-                      << QStringLiteral("--guest-env") << QStringLiteral("RB_DISABLE_GPU=1")
-                      << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_COMPUTE_BLUR=1")
-                      << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_BACKDROP_COMPUTE=1");
+            arguments << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_PRECOMPILED_PIPELINES=1")
+                      << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_COMPRESSED_CG_IMAGES=1")
+                      << QStringLiteral("--system-env") << QStringLiteral("RB_DISABLE_GPU=1")
+                      << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_COMPUTE_BLUR=1")
+                      << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_BACKDROP_COMPUTE=1");
         } else {
-            arguments << QStringLiteral("--guest-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
+            arguments << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_ASYNCHRONOUS=1");
         }
-        arguments << QStringLiteral("/sbin/launchd");
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("IDROID_PANEL_BIND"), QStringLiteral("127.0.0.1"));
         environment.insert(QStringLiteral("IDROID_NETWORK_INTERFACE"), QStringLiteral("usb-ethernet"));
         if (!cameraSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_CAMERA_SOCKET"), cameraSocket);
         if (!locationSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_GPS_SOCKET"), locationSocket);
+        if (qgetenv("IDROID_IAP_IN") == "1" && !radio.start(environment)) {
+            environment.remove("IDROID_IAP_IN");
+            qWarning("BlueZ radio unavailable");
+        }
+        if (environment.value("IDROID_WIFI") == "1" && qgetenv("IDROID_WIFI_TRACE") == "1") {
+            arguments << "--log" << "missing" << "--only" << "wifid";
+        }
+        arguments << QStringLiteral("/sbin/launchd");
+        if (environment.value("IDROID_IAP_IN") == "1" && !environment.contains("IDROID_AVC")) {
+            const QString endpoint = QStringLiteral("idroid.avc.") + QUuid::createUuid().toString();
+            avc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+            avc.start(QCoreApplication::applicationFilePath(), QStringList() << "--avc-service" << endpoint);
+            if (avc.waitForReadyRead(1000) && avc.readLine() == "OK\n") {
+                environment.insert("IDROID_AVC", endpoint);
+            } else {
+                stopProcess(avc, 500);
+                qWarning("CarPlay AVC service unavailable");
+            }
+        }
         guest.setProcessEnvironment(environment);
         guest.setWorkingDirectory(firmware);
         guest.setProcessChannelMode(QProcess::MergedChannels);
         guest.setStandardOutputFile(log);
-        guest.start(kernel, arguments, QIODevice::ReadOnly);
-        hardware.start(batteryPath);
-        requestUpdate();
+        auto boot = [this, arguments, batteryPath] {
+            guest.start(kernel, arguments, QIODevice::ReadOnly);
+            hardware.start(batteryPath);
+            requestUpdate();
+        };
+        if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware, boot);
+        else boot();
     }
 
     void fail(const QString& message) {
@@ -640,6 +683,9 @@ private:
         retry.stop();
         socket.abort();
         stopProcess(guest, 1000);
+        stopProcess(avc, 500);
+        radio.stop();
+        wlan.stop();
         cameraThread.quit();
         stopProcess(gpuHost, 3000);
         direct.stop();
@@ -688,6 +734,7 @@ private:
             pixelBytes = 0;
             if (frame.isNull() || frame.size() != incoming.size())
                 qInfo("iOS panel frame %dx%d", incoming.width(), incoming.height());
+            if (bootClock.isValid() && frame.isNull()) qInfo() << "First panel frame received (ms)" << bootClock.elapsed();
             frame.swap(incoming);
             buffer.swap(incoming);
             incoming = QImage();
@@ -731,6 +778,10 @@ private:
     }
 
     void recordFrame(const char* path) {
+        if (bootClock.isValid()) {
+            qInfo() << "First panel presentation (ms)" << bootClock.elapsed() << path;
+            bootClock.invalidate();
+        }
         if (!collectStats) return;
         const qint64 now = statsClock.nsecsElapsed();
         const qint64 gap = now - lastFrame;
@@ -819,10 +870,14 @@ private:
     QString locationSocket;
     HostHardware hardware;
     LocationLink location;
+    RadioLink radio;
+    WlanLink wlan;
+    QProcess avc;
     QProcess guest;
     QProcess gpuHost;
     QTimer retry;
     QTimer gpuProbe;
+    QElapsedTimer bootClock;
     QElapsedTimer gpuClock;
     QElapsedTimer statsClock;
     QImage frame;
@@ -860,7 +915,11 @@ private:
 
 }
 
+int runAvcService(const char *endpoint);
+
 int main(int argc, char* argv[]) {
+    if (argc == 3 && std::strcmp(argv[1], "--avc-service") == 0)
+        return runAvcService(argv[2]);
     if (argc == 2 && std::strcmp(argv[1], "--launch") == 0) {
         execl("/usr/bin/systemctl", "systemctl", "--user", "start", "harbour-guest-panel.service",
               static_cast<char*>(nullptr));
@@ -890,17 +949,17 @@ int main(int argc, char* argv[]) {
     if (model != QStringLiteral("iPhone14,7") && model != QStringLiteral("iPad14,1")) options.showHelp(EXIT_FAILURE);
     FirmwareSetup setup(options.value(firmware), model == QStringLiteral("iPad14,1") ? 1 : 0);
     std::unique_ptr<PanelWindow> window;
+    QQuickView setupView;
     auto openPanel = [&] {
         const QString directory = setup.firmwareDirectory();
-        const QString installed = preparedDirectory(directory);
+        const QString installed = setup.selectedSystem();
         if (installed.isEmpty()) return false;
-        QFile identity(QDir(installed).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
-        QString installedModel = QStringLiteral("iPhone14,7");
-        if (identity.open(QIODevice::ReadOnly)) {
-            for (const auto& line : identity.readAll().split('\n'))
-                if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
+        if (setupView.rootObject()) {
+            const bool enabled = setup.deviceModel() == "iPhone14,7" &&
+                setupView.rootObject()->property("carPlayEnabled").toBool();
+            if (enabled) qputenv("IDROID_IAP_IN", "1");
+            else qunsetenv("IDROID_IAP_IN");
         }
-        if (installedModel != setup.deviceModel()) return false;
         window.reset(new PanelWindow);
         window->showFullScreen();
         window->start(directory, installed, rendererMode);
@@ -909,7 +968,11 @@ int main(int argc, char* argv[]) {
     if (options.isSet(device) && openPanel()) return application.exec();
     if (!setup.hostSupported()) qWarning().noquote() << setup.detail();
     // Silica's ApplicationWindow is a QQuickItem and needs a view to show it.
-    QQuickView setupView;
+    setupView.rootContext()->setContextProperty("carPlayDefault", qgetenv("IDROID_IAP_IN") == "1");
+    setupView.rootContext()->setContextProperty("carPlayTitle", localized("Wireless CarPlay (experimental)", "无线 CarPlay（实验性）"));
+    setupView.rootContext()->setContextProperty("carPlayHint", localized(
+        "For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.",
+        "本次启动使用蓝牙和当前 Wi-Fi 网络。首次开启会更新 iOS 显示缓存并保留备份。"));
     setupView.setTitle(application.applicationDisplayName());
     setupView.setResizeMode(QQuickView::SizeRootObjectToView);
     setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);

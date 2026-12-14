@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "bluetooth.h"
 #include "proc.h"
 
 #include "battery.h"
+#include "bsd_aio.h"
 #include "fileport.h"
 #include "gpu.h"
 #include "hostlink.h"
@@ -10,11 +12,13 @@
 #include "iokit.h"
 #include "iosurface.h"
 #include "torch.h"
+#include "wifi.h"
 
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -44,6 +48,7 @@ extern char g_exe_path[1024];
 
 namespace idroid::proc {
 const char* g_guest_env[16];
+bool g_guest_env_all[16];
 int g_nguest_env = 0;
 const char* g_panel_env = nullptr;
 namespace {
@@ -56,6 +61,8 @@ pid_t fork_guest() {
   hostlink::volume_before_fork();
   torch::before_fork();
   hostlink::torch_before_fork();
+  wifi::before_fork();
+  hostlink::wifi_before_fork();
   fileport::before_fork();
   trap::necp_before_fork();
   pid_t child = ::fork();
@@ -63,6 +70,8 @@ pid_t fork_guest() {
   if (child == 0) path::fork_child();
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
+  hostlink::wifi_after_fork(child == 0);
+  wifi::after_fork(child == 0);
   hostlink::torch_after_fork(child == 0);
   torch::after_fork(child == 0);
   hostlink::volume_after_fork(child == 0);
@@ -221,31 +230,33 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 18): the --guest-env
-// ones, or none of them when --only names other programs (some daemons do not survive a
-// changed environment), the local GNSS provider for locationd, and the panel's, which
-// every program gets. Returns how many.
+// The strings added to a program's environment, into `out` (room for 18): the --system-env
+// ones, the --guest-env ones unless --only names other programs (some daemons do not survive
+// a changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
   int n = 0;
   const char* gps_socket = getenv("IDROID_GPS_SOCKET");
   bool install_gps = gps_socket && *gps_socket && !strcmp(gpath, "/usr/libexec/locationd");
-  if (only_matches(gpath))
-    for (int i = 0; i < g_nguest_env; ++i) {
-      // A later --guest-env of the same name replaces this one (ikernel.args, which follows
-      // the app's options, overrides them): a guest's getenv finds the first of a name.
-      const char* eq = strchr(g_guest_env[i], '=');
-      size_t len = eq ? static_cast<size_t>(eq - g_guest_env[i]) + 1 : strlen(g_guest_env[i]) + 1;
-      bool replaced = false;
-      for (int j = i + 1; j < g_nguest_env && !replaced; ++j)
-        replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
-      if (!replaced) {
-        out[n++] = g_guest_env[i];
-        if (!strncmp(g_guest_env[i], "DYLD_INSERT_LIBRARIES=", sizeof("DYLD_INSERT_LIBRARIES=") - 1))
-          install_gps = false;
-      }
-    }
+  const bool traced = only_matches(gpath);
+  for (int i = 0; i < g_nguest_env; ++i) {
+    if (!g_guest_env_all[i] && !traced) continue;
+    // A later one of the same name that this program gets replaces this one (ikernel.args,
+    // which follows the app's options, overrides them): a guest's getenv finds the first.
+    const char* eq = strchr(g_guest_env[i], '=');
+    size_t len = eq ? static_cast<size_t>(eq - g_guest_env[i]) + 1 : strlen(g_guest_env[i]) + 1;
+    bool replaced = false;
+    for (int j = i + 1; j < g_nguest_env && !replaced; ++j)
+      replaced = (g_guest_env_all[j] || traced) && strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
+    if (!replaced && !strncmp(g_guest_env[i], "DYLD_INSERT_LIBRARIES=", 22)) install_gps = false;
+    if (!replaced) out[n++] = g_guest_env[i];
+  }
   if (install_gps) out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-gps.dylib";
   if (g_panel_env) out[n++] = g_panel_env;
+  if (!strcmp(gpath, "/usr/sbin/bluetoothd") && bluetooth::enabled()) {
+    for (int i = 0; i < n; ++i)
+      if (!strncmp(out[i], "BT_HCI_TRANSPORT=", 17)) return n;
+    out[n++] = "BT_HCI_TRANSPORT=VIRT:VIRT:/dev/idroid-bt";
+  }
   return n;
 }
 
@@ -367,6 +378,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   }
 
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
+  bsd_aio::reset();
   iosurface::reset();
   gpu::reset();
   loader::reset_and_map_shared_cache(loader::shared_cache_dir());
@@ -455,6 +467,37 @@ void on_exit(int status) {
 // and non-core system daemons below 6%. Core daemons (including iDroid's own installer and
 // DNS daemons), active camera capture, and foreground apps are never shed.
 int32_t memorystatus_level() { return g ? g->mem_level.load() : 80; }
+
+bool host_mem_available_bytes(uint64_t* out) {
+  if (!out) return false;
+  long avail_kb = 0, free_kb = 0;
+  bool have_avail = false, have_free = false;
+  if (FILE* f = fopen("/proc/meminfo", "re")) {
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+      if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) {
+        have_avail = true;
+        break;
+      }
+      if (sscanf(line, "MemFree: %ld", &free_kb) == 1) have_free = true;
+    }
+    fclose(f);
+  }
+  if (have_avail) {
+    *out = avail_kb > 0 ? static_cast<uint64_t>(avail_kb) * 1024ull : 0;
+    return true;
+  }
+  if (have_free) {
+    *out = free_kb > 0 ? static_cast<uint64_t>(free_kb) * 1024ull : 0;
+    return true;
+  }
+  struct sysinfo si{};
+  if (sysinfo(&si) == 0) {
+    *out = static_cast<uint64_t>(si.freeram) * si.mem_unit;
+    return true;
+  }
+  return false;
+}
 
 bool is_protected_daemon(const char* path) {
   if (!path || !*path) return false;

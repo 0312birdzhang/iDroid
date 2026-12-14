@@ -159,9 +159,54 @@ public final class SettingsActivity extends Activity {
 
     // ---- the pages ----
 
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == WifiScanPermission.REQUEST) WifiScanPermission.result(this);
+        if (request == 874 && results.length == 1 &&
+                results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && Build.VERSION.SDK_INT >= 34)
+            AccessorySession.requestHotspot(this);
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean closing =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private void closePanel() {
+        if (!closing.compareAndSet(false, true)) return;
+        android.app.ActivityManager manager = getSystemService(android.app.ActivityManager.class);
+        new Thread(() -> {
+            Kernel.exitPanel();
+            runOnUiThread(() -> {
+                // Settings and the display have separate tasks. Remove both before
+                // ending the radio threads and releasing network resources.
+                for (android.app.ActivityManager.AppTask task : manager.getAppTasks()) {
+                    try { task.finishAndRemoveTask(); }
+                    catch (IllegalArgumentException gone) { /* already removed */ }
+                }
+                android.os.Process.killProcess(android.os.Process.myPid());
+            });
+        }, "panel-exit").start();
+    }
+
     private void main() {
         title.setText(R.string.settings_title);
         LinearLayout g = group(null);
+        if (Device.current(this) == Device.PHONE) {
+            row(g, "iOS Wi-Fi 扫描权限", "附近网络与当前连接名称", v -> WifiScanPermission.show(this));
+            if (BluetoothLink.available(this))
+                row(g, "无线 CarPlay", CarPlayPhone.read(Kernel.home(this)) == null
+                        ? "设置本机蓝牙地址" : "已配置 · 修改或清除本机蓝牙地址",
+                        v -> CarPlayPhone.show(this, this::render));
+            if (Build.VERSION.SDK_INT >= 34)
+                row(g, "车机 Wi-Fi", "选择网络与 AirPlay 服务", v -> AccessorySession.show(this));
+            row(g, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {
+                startActivity(new android.content.Intent(this, MainActivity.class)
+                        .setAction(GuestQuickActions.ACTION)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            });
+        }
+        row(g, getString(R.string.close_idroid), null, v -> closePanel());
         updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
         if (checking) updateDetail.setText(R.string.update_checking);
         g = group(getString(R.string.settings_device));
@@ -171,6 +216,13 @@ public final class SettingsActivity extends Activity {
             String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
             row(g, d.name, detail, v -> { if (!now) switchTo(d); });
         }
+        boolean installed = false;
+        for (Device d : Device.listed()) installed |= d.installed(this);
+        if (installed)
+            row(g, getString(R.string.settings_delete_system), getString(R.string.settings_delete_system_detail),
+                    v -> deleteSystem());
+        if (!deleting && Kernel.trash(this).exists())
+            finishDeleting(null);  // what a deletion the app was ended in left
         if (current.ios()) {
             row(g, getString(R.string.ipa_pick), getString(R.string.ipa_pick_detail, current.system),
                     v -> InstallActivity.pick(this));
@@ -231,6 +283,19 @@ public final class SettingsActivity extends Activity {
         bar.leftMargin = bar.rightMargin = dp(16);
         bar.bottomMargin = dp(12);
         g.addView(brightness, bar);
+        if (current == Device.MAC) {
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            int selected = prefs.getBoolean(PanelView.MAC_TRACKPAD, false) ? 1 : 0;
+            String label = getString(R.string.settings_mac_touch);
+            String[] modes = {getString(R.string.settings_mac_touchscreen), getString(R.string.settings_mac_trackpad)};
+            LinearLayout input = group(null);
+            row(input, label, modes[selected], v -> ui.choose(label, modes, selected, which -> {
+                if (which == selected) return;
+                prefs.edit().putBoolean(PanelView.MAC_TRACKPAD, which == 1).apply();
+                render();
+            }));
+            ui.footer(input, getString(R.string.settings_mac_touch_external));
+        }
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this);
         LinearLayout rate = group(null);
         row(rate, getString(R.string.settings_refresh), getString(refresh.detail), v -> chooseRefreshMode(refresh));
@@ -318,6 +383,87 @@ public final class SettingsActivity extends Activity {
                     }, "switch device").start();
                 })
                 .show();
+    }
+
+    /** Whether a system is being deleted (deleteSystem), on the main thread. */
+    private static boolean deleting;
+
+    /**
+     * A device's system deleted, to free its storage (tiann/iDroid#1291): one of those
+     * installed, after asking, since its apps and data go with it. Not while a firmware is
+     * downloaded or installed, as for a switch.
+     */
+    private void deleteSystem() {
+        if (deleting) return;  // it says when it is done
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        java.util.List<Device> installed = new java.util.ArrayList<>();
+        for (Device d : Device.listed()) if (d.installed(this)) installed.add(d);
+        String[] names = new String[installed.size()];
+        for (int i = 0; i < names.length; i++) {
+            Device d = installed.get(i);
+            names[i] = d.name + " · " + d.system + " " + d.version;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.settings_delete_system_choose)
+                .setItems(names, (dialog, which) -> confirmDelete(installed.get(which)))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void confirmDelete(Device d) {
+        boolean now = d == Device.current(this);
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
+                .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name)
+                        + (now ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.settings_delete_system_delete, (dialog, which) -> {
+                    if (DownloadService.running() || deleting) return;
+                    deleting = true;
+                    final android.content.Context app = getApplicationContext();
+                    new Thread(() -> {
+                        boolean moved = Kernel.deleteSystem(app, d);
+                        runOnUiThread(() -> {
+                            if (now) {
+                                // As after a switch: the app opens again, at the guide's firmware step.
+                                startActivity(new android.content.Intent(app, MainActivity.class)
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                                finish();
+                            } else if (!isFinishing() && !isDestroyed()) {
+                                render();
+                            }
+                            deleting = false;
+                            finishDeleting(moved ? null : app.getString(R.string.settings_delete_system_failed));
+                        });
+                    }, "delete system").start();
+                })
+                .show();
+    }
+
+    /**
+     * Frees what Kernel.deleteSystem moved aside, in the background (some gigabytes of
+     * files take a while), and says how much when it is done; `failed`, if not null, is said instead.
+     */
+    private void finishDeleting(String failed) {
+        deleting = true;
+        final android.content.Context app = getApplicationContext();
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        new Thread(() -> {
+            long before = Setup.freeStorage(app);
+            boolean gone = Kernel.finishDeleting(app);
+            long freed = Math.max(0, Setup.freeStorage(app) - before);
+            main.post(() -> {
+                deleting = false;
+                String said = failed != null ? failed
+                        : gone ? app.getString(R.string.settings_delete_system_done, Setup.bytes(freed))
+                        : app.getString(R.string.settings_delete_system_failed);
+                android.widget.Toast.makeText(app, said, android.widget.Toast.LENGTH_LONG).show();
+            });
+        }, "delete system files").start();
     }
 
     private String qualityLabel(PhoneDisplay mode) {

@@ -20,6 +20,25 @@ import java.net.Socket;
  * the GPU's host (Gpu), started before them where the device has a GPU for it.
  */
 final class Kernel {
+    private static native boolean startAvc(String endpoint);
+    private static String avcEndpoint;
+
+    // Called from synchronized boot(). The listener belongs to this app process.
+    // MediaCodec and shared frame storage are allocated only on first use.
+    private static void configureAvc(ProcessBuilder child) {
+        try {
+            if (avcEndpoint == null) {
+                System.loadLibrary("idroidavc");
+                String name = "idroid-avc-" + java.util.UUID.randomUUID();
+                if (!startAvc(name)) return;
+                avcEndpoint = name;
+            }
+            child.environment().put("IDROID_AVC", avcEndpoint);
+        } catch (UnsatisfiedLinkError e) {
+            Log.w(TAG, "Android encoder unavailable", e);
+        }
+    }
+
     private static final String TAG = "iDroid";
     private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
     /**
@@ -46,8 +65,19 @@ final class Kernel {
         return new File(home(c), "root/sbin/launchd").exists();
     }
 
+    private static boolean exiting;
+
+    static synchronized void exitPanel() {
+        exiting = true;
+        synchronized (bootLock) { ++generation; }
+        shutdown();
+        // Catch children forked during the first /proc snapshot.
+        killAll();
+    }
+
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
+        if (exiting) return State.FAILED;
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) return State.RUNNING;
         ExitReport.finish();
@@ -70,15 +100,20 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
+        Device device = Device.current(c);
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
+        if (device.ios()) {
+            cmd.add("--wifi-socket");
+            cmd.add(WifiLink.socketPath(c).getPath());
+        }
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         // Hardware rendering, where the GPU's host starts.
-        Device device = Device.current(c);
         PhoneDisplay display = null;
         if (device == Device.PHONE) {
+            if (!extra.contains("--usb-bluetooth") && BluetoothLink.available(c)) cmd.add("--android-bluetooth");
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
             // 只在启动时读取一次，保证内核与 GPU 使用同一个分辨率。
@@ -88,6 +123,15 @@ final class Kernel {
                         power != null && power.isPowerSaveMode()).effective(extra);
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
+            }
+            // Use the resolved scale, including Battery Saver and command-line overrides.
+            // A pre-upgrade installation may have an untracked cache at either scale.
+            int scale = display == null ? 3 : display.scale;
+            int previous = prefs.getInt("boot-scale", 0);
+            if (previous != scale) {
+                if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale))
+                    prefs.edit().putInt("boot-scale", scale).commit();
+                else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
             if (display != null && !extra.contains("--phone-display")) {
                 cmd.add("--phone-display");
@@ -102,7 +146,8 @@ final class Kernel {
         }
         java.util.List<String> gpu = Gpu.start(c, home, display);
         cmd.addAll(gpu);
-        if (gpu.isEmpty()) {
+        boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
+        if (cpuDisplay) {
             // Drawn on the CPU there are no GPU options, --refresh included: Settings' refresh
             // rate is passed here, so that it holds for either way of drawing.
             int limited = Gpu.limitedRate(c);
@@ -111,21 +156,30 @@ final class Kernel {
                 cmd.add(String.valueOf(limited));
             }
         }
-        if (device.ios() && gpu.isEmpty()) {
+        if (device.ios() && cpuDisplay) {
             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
             // slist->end ()", push_surface, ogl-context.cpp, under
             // CA::OGL::AsynchronousNode::retain_surface), and SpringBoard starts again. It
             // depends on timing: a Pixel 6 whose shared cache traps on few PAC instructions
             // aborts every time, the same phone kept busy does not. Without Core Animation's
             // asynchronous layers the path is not taken. Like the GPU's options this is a
-            // --guest-env: one of ikernel's 16, not given to the programs --only leaves out,
-            // and replaced by a later one of the same name in ikernel.args.
-            cmd.add("--guest-env");
+            // --system-env: one of ikernel's 16, given to every program whatever --only
+            // names, and replaced by a later one of the same name in ikernel.args.
+            cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
         if (override == null && port != PanelLink.PORT) {
             cmd.add("--panel-port");
             cmd.add(String.valueOf(port));
+        }
+        // Reduce backdrop work on the GPU when the wireless external display is available.
+        // Keep the negotiated screen and encoder dimensions unchanged.
+        if (device == Device.PHONE && cmd.contains("--android-bluetooth") && BootStats.requestsGpu(cmd)) {
+            java.util.Collections.addAll(cmd, "--guest-env", "CA_DISABLE_COMPUTE_CLASSIC_VAR_BLUR=1",
+                    "--guest-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1",
+                    "--guest-env", "CA_BACKDROP_SCALE=0.25",
+                    "--guest-env", "CA_BACKDROP_LUMA_RATE_OVERRIDE=15",
+                    "--guest-env", "CA_BACKDROP_THROTTLE_CONSTANT=4");
         }
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
@@ -136,15 +190,19 @@ final class Kernel {
         ended.delete();  // what an earlier system said as it ended
         final int thisBoot = generation;
         try {
-            process = new ProcessBuilder(cmd)
+            ProcessBuilder builder = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectErrorStream(true)
-                    .redirectOutput(new File(home, "ikernel.log"))
-                    .start();
+                    .redirectOutput(new File(home, "ikernel.log"));
+            if (device == Device.PHONE && cmd.contains("--android-bluetooth"))
+                BluetoothLink.configure(c, builder);
+            if (device == Device.PHONE) configureAvc(builder);
+            process = builder.start();
             synchronized (boot) {
                 boot.launched = android.os.SystemClock.elapsedRealtime();
                 boot.child = process;
                 boot.gpu = requestsGpu;
+                boot.posterGpu = gpu.contains("--gpu-only");
             }
             ExitReport.watch(c, process);
             panelPort = port;
@@ -261,6 +319,7 @@ final class Kernel {
     static synchronized void switchTo(Context c, Device d) {
         if (process == null) panelPort = savedPort(c);
         BackgroundService.stop();
+        if (!d.ios()) WifiLink.stop();
         ExitReport.finish();
         killAll();
         stats = null;
@@ -271,6 +330,40 @@ final class Kernel {
         while (panelAnswers() && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
         Device.select(c, d);
+    }
+
+    /** Where a deleted system goes until it is all deleted (deleteSystem, finishDeleting). */
+    static File trash(Context c) {
+        return new File(c.getFilesDir(), "deleting");
+    }
+
+    /**
+     * Takes a device's system away (tiann/iDroid#1291): its root, with the apps and data on
+     * it, and what is left of a download or an install, so that the device has no firmware
+     * again. The device's settings and logs stay. A system that runs is powered off first.
+     * All of it is moved aside under boot's lock, so a boot asked for meanwhile finds no
+     * firmware; finishDeleting then frees the storage. Returns whether all of it moved.
+     */
+    static synchronized boolean deleteSystem(Context c, Device d) {
+        if (d == Device.current(c)) switchTo(c, d);
+        File home = d.home(c), trash = trash(c);
+        trash.mkdirs();
+        boolean moved = true;
+        for (String name : new String[] {"root", "root.new", "firmware"}) {
+            File f = new File(home, name);
+            if (!f.exists()) continue;
+            File to = new File(trash, d.model + "-" + name + "-" + System.nanoTime());
+            if (!f.renameTo(to)) {
+                Log.w(TAG, "cannot move " + f + " aside");
+                moved = false;
+            }
+        }
+        return moved;
+    }
+
+    /** Deletes what deleteSystem moved aside, a deletion an ended app left too; returns whether all is gone. */
+    static boolean finishDeleting(Context c) {
+        return FirmwareInstall.deleteTree(trash(c));
     }
 
     /** Finish a requested restart even if its activity goes away while the guest stops. */

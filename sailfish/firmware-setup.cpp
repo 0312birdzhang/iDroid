@@ -92,6 +92,19 @@ QString FirmwareSetup::deviceModel() const {
     return deviceIndex == 1 ? QStringLiteral("iPad14,1") : QStringLiteral("iPhone14,7");
 }
 
+QString FirmwareSetup::selectedSystem() const {
+    const QString prepared = preparedDirectory(directory);
+    if (prepared.isEmpty()) return {};
+    // Older phone roots have no identity file. fwprep writes one for iPad.
+    QFile identity(QDir(prepared).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
+    QString installedModel = QStringLiteral("iPhone14,7");
+    if (identity.open(QIODevice::ReadOnly)) {
+        for (const auto& line : identity.readAll().split('\n'))
+            if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
+    }
+    return installedModel == deviceModel() ? prepared : QString();
+}
+
 QString FirmwareSetup::firmwareDirectory() const {
     if (!customDirectory.isEmpty()) return QDir(customDirectory).absolutePath();
     return QDir::home().filePath(QStringLiteral("iDroid/") + deviceModel() + QStringLiteral("_27.2.1_24B156"));
@@ -184,14 +197,7 @@ void FirmwareSetup::trigger() {
 
     const QString prepared = preparedDirectory(directory);
     if (!prepared.isEmpty()) {
-        // Older phone roots have no identity file. fwprep writes one for iPad.
-        QFile identity(QDir(prepared).filePath(QStringLiteral("root/System/Library/Caches/idroid/identity")));
-        QString installedModel = QStringLiteral("iPhone14,7");
-        if (identity.open(QIODevice::ReadOnly)) {
-            for (const auto& line : identity.readAll().split('\n'))
-                if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
-        }
-        if (installedModel != deviceModel()) {
+        if (selectedSystem().isEmpty()) {
             fail(localized("The prepared system belongs to another device.", "已准备的系统属于另一种设备。"));
             return;
         }

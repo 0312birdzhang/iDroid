@@ -82,6 +82,11 @@ enum Op : uint32_t {
   // The surface in[0] is gone from every process: returns once no block names its pages, so
   // they may be another surface's. kIOReturnTimeout where one still does. Of no client.
   kSurfaceGone = 14,
+  // Read the assembly surface in[0] between two values of the producer's
+  // shared event in[1]: ready in[2], release in[3], timeout in[4] ms.
+  // Success includes a download to the surface's CPU-visible pages. The
+  // caller signals release only after its last read of those pages.
+  kScalerSurfaceLock = 15,
 };
 
 struct Request {

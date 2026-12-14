@@ -37,6 +37,13 @@ struct Props {
 // Derives missing stride/size fields and checks that explicit strides and sizes hold every row's elements.
 bool layout(Props& p);
 
+// A surface's bulk attachments (colour description, alpha, ...): every client reads them from the
+// surface's shared state page. Puts those of `changed` (IOSurface.framework's mask) from `from`,
+// which has the first `have` bytes of them, into the ones at `at`; with no `from` takes them away,
+// which leaves zeros.
+constexpr uint64_t kBulkAttachments = 0x84;
+void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint64_t changed);
+
 // Creates the shared table (first process, before any fork).
 void init();
 // Forgets this process's mappings (exec: the address space is gone).
@@ -67,5 +74,6 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
 // Before this process reads the pixels of surface `id` without a lock of the client's (the
 // panel link's scan of the front buffer): they hold what the GPU drew.
 void cpu_reads(uint32_t id);
+bool scale_display(uint32_t src, uint32_t dst, bool source_synchronized);
 
 }  // namespace idroid::iosurface

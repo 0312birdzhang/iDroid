@@ -430,7 +430,6 @@ struct SurfaceBlock {
   uint64_t serial = 0;
   uint64_t ram_offset = 0, length = 0;  // its pages in the surface RAM
   std::map<uint64_t, int> holds;        // client -> its asks not yet let go
-  bool poster = false;                  // a full-screen render target of the wallpaper extension
   bool making = true;                   // its SURFACE_PAGES is not answered yet
   bool releasing = false;               // its BLOCK_RELEASE is not answered yet
   uint64_t cpu_gen = 0;                 // its count of read-write CPU locks
@@ -458,9 +457,7 @@ struct Client {
 
   uint64_t id = 0;
   uint64_t key = 0;
-  std::string name = "?";  // its process, for the log
-  bool draws_poster = false;
-  bool compositor = false;
+  std::string name;  // its process, for the log
   int connections = 0;
   int calls = 0;  // in flight
   std::atomic<bool> closed{false};  // its close has begun: no call starts
@@ -637,6 +634,7 @@ class Host {
           sizeof rq + rq.struct_in_size != static_cast<size_t>(n))
         break;
       gpulink::Reply rp = {};
+      ScalerTiming timing{};
       struct_out.clear();
       int pass_fd = -1;
       switch (rq.op) {
@@ -707,6 +705,15 @@ class Host {
         case gpulink::kSurfaceLock:
           rp.result = surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0);
           break;
+        case gpulink::kScalerSurfaceLock:
+          if (rq.scalars_in != 5 || !rq.in[0] || rq.in[0] > UINT32_MAX || !rq.in[1] ||
+              !rq.in[2] || rq.in[3] <= rq.in[2] || rq.in[4] > UINT32_MAX) {
+            rp.result = kIOReturnBadArgument;
+            break;
+          }
+          rp.result = scaler_surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1], rq.in[2], rq.in[3],
+                                          static_cast<uint32_t>(rq.in[4]), timing);
+          break;
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
           break;
@@ -730,6 +737,10 @@ class Host {
       const bool sent = send_packet(fd, rp, struct_out, pass_fd);
       if (pass_fd >= 0 && rq.op == gpulink::kMethod) close(pass_fd);
       if (!sent) break;
+      // Start the guest's pixel conversion before the hint service's Binder
+      // calls and periodic thread scan. Keep the sample on this same thread.
+      if (timing.elapsed > 0 && rp.result == kIOReturnSuccess)
+        frame_hint_.report(timing.elapsed, 1000000000LL / 60, timing.start, timing.cpu, timing.gpu);
     }
     if (client) detach(client);
     close(fd);
@@ -974,7 +985,10 @@ class Host {
   // their waiters, the ring armed and looked at again; then the accelerator's look at the
   // queues' rings (RgfxAccelerator::queueInterrupt), which wakes a process's completion thread
   // for a ring whose producer moved and that holds records the process has not taken.
-  static constexpr uint64_t kPoolBase = 1ull << 36, kPoolSize = 1ull << 32;
+#ifndef __ANDROID__
+  static constexpr uint64_t kPoolBase = 1ull << 36;
+#endif
+  static constexpr uint64_t kPoolSize = 1ull << 32;
   struct Change { uint64_t at; void* ptr; uint64_t len; };
   std::vector<Change> changes_;
   struct Piece { int fd; uint64_t length; };
@@ -1306,26 +1320,23 @@ class Host {
 
   // ---- clients -----------------------------------------------------------------------------
 
-  static void identify_peer(int fd, Client& c) {
+  // Who is at the other end of `fd`, for the log: its pid and its program's name.
+  static std::string peer_name(int fd) {
     ucred cred = {};
     socklen_t len = sizeof cred;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return "?";
     char path[64], name[64] = "?";
     snprintf(path, sizeof path, "/proc/%d/comm", cred.pid);
     if (FILE* f = fopen(path, "r")) {
       if (fgets(name, sizeof name, f)) name[strcspn(name, "\n")] = 0;
       fclose(f);
     }
-    c.name = std::to_string(cred.pid) + " " + name;
-    // Linux comm keeps only the first 15 bytes of MercuryPosterExtension.
-    c.draws_poster = !strcmp(name, "MercuryPosterEx");
-    // backboardd can import the poster before its first present or while the panel is blank.
-    c.compositor = !strcmp(name, "backboardd");
+    return std::to_string(cred.pid) + " " + name;
   }
 
   Client* new_client(int peer) {
     auto c = std::make_unique<Client>();
-    identify_peer(peer, *c);
+    c->name = peer_name(peer);
     uint64_t key = 0;
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
@@ -1971,10 +1982,14 @@ class Host {
         }
         std::vector<uint8_t> reply;
         uint64_t seqno = 0;
-        std::vector<uint8_t> message(struct_in, struct_in + size);
-        if (type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface))
-          prepare_surface_texture(c, message);
-        int32_t r = post(std::move(message), reply_type, &reply, &seqno, gone);
+        if (type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface)) {
+          RgfxTextureFromIOSurface texture;
+          memcpy(&texture, struct_in, sizeof texture);
+          constexpr uint32_t kShaderRead = 1;
+          if (texture.desc.usage == kShaderRead)
+            wait_for_surface_writers(c.context, texture.iosurface_id);
+        }
+        int32_t r = post(std::vector<uint8_t>(struct_in, struct_in + size), reply_type, &reply, &seqno, gone);
         bool closed_since;
         {
           std::lock_guard<std::mutex> hold(lock_);
@@ -2436,6 +2451,12 @@ class Host {
         if (words[1] >= sizeof done) {
           memcpy(&done, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof done);
           note_delivery(c, done.gpu_start_ns, done.gpu_end_ns);
+          if (g_frame_hint && scaler_timing_ && !done.status && done.gpu_start_ns &&
+              done.gpu_end_ns > done.gpu_start_ns) {
+            auto& t = completed_times_[next_time_++ % completed_times_.size()];
+            t = {q.create.obj_id, h.seqno, done.gpu_end_ns - done.gpu_start_ns,
+                 clock_ns(CLOCK_MONOTONIC)};
+          }
         }
         if (g_verbose && words[1] >= sizeof done) {
           note_gpu_time(c, done.gpu_start_ns, done.gpu_end_ns);
@@ -2789,35 +2810,6 @@ class Host {
     return false;
   }
 
-  void prepare_surface_texture(const Client& c, std::vector<uint8_t>& message) {
-    RgfxTextureFromIOSurface texture;
-    memcpy(&texture, message.data(), sizeof texture);
-    auto& d = texture.desc;
-    constexpr uint32_t kShaderRead = 1, kRenderTarget = 4;
-    if (d.usage == kShaderRead) wait_for_surface_writers(c.context, texture.iosurface_id);
-
-    if (!display_out_ || d.width != display_out_->width() || d.height != display_out_->height()) return;
-    constexpr uint32_t kBgra8 = 80, kBgra8Srgb = 81;
-    constexpr uint32_t kRgba = 0x05040302, kRgbOne = 0x01040302;  // Metal swizzles, red byte first
-    if (d.swizzle != kRgba) return;
-    if (c.draws_poster && d.usage == kRenderTarget && d.pixel_format == kBgra8Srgb) {
-      std::lock_guard<std::mutex> hold(surface_lock_);
-      auto it = surfaces_.find(texture.iosurface_id);
-      if (it != surfaces_.end()) it->second.poster = true;
-      return;
-    }
-    if (!c.compositor || d.usage != kShaderRead || d.pixel_format != kBgra8) return;
-
-    // Core Animation draws the poster opaque and then source-over. Nonzero RGB
-    // at zero alpha gets added twice. Make only the compositor's view opaque.
-    std::lock_guard<std::mutex> hold(surface_lock_);
-    auto it = surfaces_.find(texture.iosurface_id);
-    if (it == surfaces_.end() || !it->second.poster) return;
-    d.swizzle = kRgbOne;
-    memcpy(message.data(), &texture, sizeof texture);
-    VERBOSE("opaque poster view of surface %u", texture.iosurface_id);
-  }
-
   // A read-only IOSurface view can reach the compositor before another context's
   // render pass finishes. The two queues do not order the first sample after that write.
   void wait_for_surface_writers(uint32_t context, uint32_t surface) {
@@ -3032,11 +3024,94 @@ class Host {
     }
   }
 
+  static int64_t clock_ns(clockid_t id) {
+    timespec t{};
+    if (clock_gettime(id, &t) != 0) return 0;
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+  }
+
+  // Take a snapshot before waiting: SurfaceRetire may remove a writer as soon as
+  // the device answers. Never wait for a completion for the sake of the hint.
+  using Writers = std::vector<std::pair<uint64_t, uint64_t>>;
+  Writers scaler_writers(uint32_t surface) {
+    std::lock_guard<std::mutex> hold(surface_lock_);
+    auto it = surfaces_.find(surface);
+    return it == surfaces_.end() ? Writers{} : it->second.writes;
+  }
+
+  // GPU timestamps and CLOCK_MONOTONIC may have different origins. Use only
+  // the device's measured difference, and correlate by exact queue and sequence.
+  // Ambiguous, late or overwritten samples leave the total-only hint in place.
+  int64_t scaler_gpu_ns(const Writers& writers, int64_t start, int64_t end) {
+    std::lock_guard<std::mutex> hold(lock_);
+    scaler_timing_ = true;
+    int64_t gpu = 0;
+    for (const auto& t : completed_times_) {
+      if (t.observed < start || t.observed > end ||
+          std::find(writers.begin(), writers.end(), std::make_pair(t.queue, t.seqno)) == writers.end())
+        continue;
+      if (gpu || t.ns > static_cast<uint64_t>(end - start)) return 0;
+      gpu = static_cast<int64_t>(t.ns);
+    }
+    return gpu;
+  }
+
+  struct ScalerTiming {
+    int64_t elapsed, start, cpu, gpu;
+  };
+
+  // An external display assembly buffer is owned by the scaler between the
+  // producer's ready signal and our release. A later frame can already have
+  // registered writes to this surface, but waits on that release to run.
+  int32_t scaler_surface_lock(int fd, uint32_t surface, uint64_t name, uint64_t ready,
+                              uint64_t release, uint32_t timeout_ms, ScalerTiming& timing) {
+    uint64_t value = 0;
+    const int64_t start = g_frame_hint ? clock_ns(CLOCK_MONOTONIC) : 0;
+    const int64_t cpu = start ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
+    const Writers writers = cpu ? scaler_writers(surface) : Writers{};
+    const auto begin = std::chrono::steady_clock::now();
+    const int32_t wait = display_wait(fd, name, ready, timeout_ms, &value);
+    static std::atomic<bool> noted{false};
+    if (!noted.exchange(true))
+      say("scaler: surface %u ready %llu release %llu observed %llu wait %#x", surface,
+          (unsigned long long)ready, (unsigned long long)release, (unsigned long long)value, wait);
+    if (wait != kIOReturnSuccess) return wait;
+    if (value >= release) return kIOReturnAborted;
+    const auto ready_at = std::chrono::steady_clock::now();
+    const int32_t result = surface_lock(fd, surface, true, true);
+    const auto copied_at = std::chrono::steady_clock::now();
+    if (result != kIOReturnSuccess) return result;
+    // End the sample at readback, excluding logging, the reply and the
+    // performance hint itself. Thread CPU time excludes waits for the GPU.
+    if (g_frame_hint) {
+      const int64_t used = cpu ? clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu : 0;
+      const int64_t end = clock_ns(CLOCK_MONOTONIC);
+      if (start > 0 && end > start)
+        timing = {end - start, start, used, scaler_gpu_ns(writers, start, end)};
+      else
+        timing.elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(copied_at - begin).count();
+    }
+    {
+      static thread_local uint64_t wait_us = 0, copy_us = 0, samples = 0;
+      wait_us += std::chrono::duration_cast<std::chrono::microseconds>(ready_at - begin).count();
+      copy_us += std::chrono::duration_cast<std::chrono::microseconds>(copied_at - ready_at).count();
+      if (++samples == 120) {
+        say("scaler: mean ready %llu us readback %llu us over 120 frames",
+            (unsigned long long)(wait_us / samples), (unsigned long long)(copy_us / samples));
+        samples = wait_us = copy_us = 0;
+      }
+    }
+    std::lock_guard<std::mutex> hold(lock_);
+    auto it = events_.find(name);
+    if (it == events_.end() || it->second.value >= release) return kIOReturnAborted;
+    return kIOReturnSuccess;
+  }
+
   // A CPU's lock of a surface (IOSurface's lock, as its device cache's control function hears
   // of it): the command buffers that write the surface are waited for, the device's copy is
   // written to the pages where one of them wrote it since, and a lock to write moves the
   // surface's CPU generation, which has the device read the pages again at their next use.
-  int32_t surface_lock(int fd, uint32_t surface, bool read_only) {
+  int32_t surface_lock(int fd, uint32_t surface, bool read_only, bool fenced = false) {
     std::unique_lock<std::mutex> hold(surface_lock_);
     constexpr auto kSurfacePeerCheck = std::chrono::milliseconds(200);
     auto next_check = std::chrono::steady_clock::now() + kSurfacePeerCheck;
@@ -3057,11 +3132,14 @@ class Host {
     SurfaceBlock& b = surfaces_[surface];
     ++surface_locks_;
     b.syncing = true;
-    // The writes named so far, each until its buffer is complete, retired, or its queue gone.
-    const std::vector<std::pair<uint64_t, uint64_t>> writes = b.writes;
+    // A normal lock waits for every registered write. After a scaler ready
+    // fence, the GPU finished this frame. Leave outstanding write records
+    // and the dirty bit intact for the next frame and for ordinary locks.
+    std::vector<std::pair<uint64_t, uint64_t>> writes;
+    if (!fenced) writes = b.writes;
     const uint64_t serial = b.serial, offset = b.offset;
-    const bool written = b.written;
-    b.written = false;
+    const bool written = fenced || b.written;
+    if (!fenced) b.written = false;
     hold.unlock();
     int32_t result = kIOReturnSuccess;
     if (!writes.empty()) {
@@ -3094,8 +3172,11 @@ class Host {
       download.block_offset = offset;
       std::vector<uint8_t> reply;
       result = post(bytes_of(download), RGFX_EVT_COMPLETE, &reply, nullptr, [&] { return peer_gone(fd); });
-      if (result == kIOReturnSuccess && status_of(reply) != RGFX_STATUS_OK && ++surface_downloads_refused_ <= 8)
-        say("surface %u: the device's copy was not written to its pages (status %u)", surface, status_of(reply));
+      if (result == kIOReturnSuccess && status_of(reply) != RGFX_STATUS_OK) {
+        if (++surface_downloads_refused_ <= 8)
+          say("surface %u: the device's copy was not written to its pages (status %u)", surface, status_of(reply));
+        if (fenced) result = kIOReturnInternalError;
+      }
     }
     hold.lock();
     auto it = surfaces_.find(surface);
@@ -3105,11 +3186,12 @@ class Host {
       if (result == kIOReturnSuccess) {
         if (written) ++surface_downloads_;
         // The writes waited for are done with.
-        now.writes.erase(std::remove_if(now.writes.begin(), now.writes.end(),
-                                        [&](const auto& w) {
-                                          return std::find(writes.begin(), writes.end(), w) != writes.end();
-                                        }),
-                         now.writes.end());
+        if (!writes.empty())
+          now.writes.erase(std::remove_if(now.writes.begin(), now.writes.end(),
+                                          [&](const auto& w) {
+                                            return std::find(writes.begin(), writes.end(), w) != writes.end();
+                                          }),
+                           now.writes.end());
         if (!read_only) store64(region_ + now.offset + kSurfaceGenAt, ++now.cpu_gen);
       } else if (written) {
         now.written = true;
@@ -3448,6 +3530,13 @@ class Host {
   std::map<uint64_t, uint64_t> free_;  // region offset -> bytes, no two adjacent
 
   std::mutex lock_;  // all below, and every Client
+  struct CompletionTime {
+    uint64_t queue, seqno, ns;
+    int64_t observed;
+  };
+  std::array<CompletionTime, 128> completed_times_{};
+  size_t next_time_ = 0;
+  bool scaler_timing_ = false;
   std::condition_variable replies_changed_;  // waiters_
   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
   std::condition_variable events_changed_;   // events_ (display_wait)

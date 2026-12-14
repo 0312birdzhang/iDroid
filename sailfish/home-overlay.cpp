@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "home-overlay.h"
+#include "firmware-setup.h"
 
-#include <QDir>
-#include <QStandardPaths>
 #include <QGuiApplication>
+#include <QColor>
 #include <QPlatformSurfaceEvent>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QRegion>
 #include <QScreen>
 #include <QSettings>
@@ -25,27 +26,21 @@ HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
         settings.value(QStringLiteral("homeOverlay/x"), 0.9).toDouble());
     view.rootContext()->setContextProperty(QStringLiteral("savedHomeY"),
         settings.value(QStringLiteral("homeOverlay/y"), 0.3).toDouble());
+    view.rootContext()->setContextProperty(QStringLiteral("ipaInstaller"), &ipaInstaller);
+    view.rootContext()->setContextProperty(QStringLiteral("ipaAction"),
+        localized("Install IPA", "安装 IPA"));
+    view.rootContext()->setContextProperty(QStringLiteral("ipaAvailable"), false);
     view.setSource(QUrl(QStringLiteral("qrc:/setup/HomeOverlay.qml")));
-    ipaPickerView.setTitle(QStringLiteral("Install IPA"));
-    ipaPickerView.setFlags(Qt::Window | Qt::FramelessWindowHint);
-    ipaPickerView.setTransientParent(panel);
-    ipaPickerView.setColor(Qt::black);
-    ipaPickerView.setResizeMode(QQuickView::SizeRootObjectToView);
-    ipaPickerView.rootContext()->setContextProperty(QStringLiteral("homeOverlay"), this);
-    ipaPickerView.rootContext()->setContextProperty(QStringLiteral("ipaInstaller"), &ipaInstaller);
-    const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    ipaPickerView.rootContext()->setContextProperty(QStringLiteral("ipaDownloads"),
-        QUrl::fromLocalFile(!downloads.isEmpty() && QDir(downloads).exists() ? downloads : QDir::homePath()));
-    ipaPickerView.setSource(QUrl(QStringLiteral("qrc:/setup/InstallPicker.qml")));
-    ipaPickerView.hide();
     connect(panel, &QWindow::activeChanged, this, &HomeOverlay::updateVisibility);
     connect(panel, &QWindow::visibilityChanged, this, &HomeOverlay::updateVisibility);
     connect(panel, &QWindow::screenChanged, this, &HomeOverlay::updateVisibility);
 }
 
+HomeOverlay::~HomeOverlay() { delete ipaPickerView; }
+
 void HomeOverlay::setEnabled(bool value) {
     enabled = value;
-    if (!enabled && ipaPickerOpen) closeIpaPicker();
+    if (!enabled) closeIpaPicker();
     updateVisibility();
 }
 
@@ -62,10 +57,13 @@ void HomeOverlay::updateVisibility() {
     }
 }
 
-void HomeOverlay::setButtonRects(qreal homeX, qreal ipaX, qreal y, qreal size) {
-    QRegion region(QRectF(homeX, y, size, size).toAlignedRect(), QRegion::Ellipse);
-    region |= QRegion(QRectF(ipaX, y, size, size).toAlignedRect(), QRegion::Ellipse);
-    if (region == view.mask()) return;
+void HomeOverlay::setButtonRects(const QVariantList& rects) {
+    // Sailfish serializes MOUSE_REGION in one Wayland message (4096 bytes).
+    // Three rasterized ellipses exceed that limit on a Jolla Phone.
+    QRegion region;
+    for (const QVariant& value : rects)
+        region |= value.toRectF().toAlignedRect();
+    if (region.isEmpty() || region == view.mask()) return;
     view.setMask(region);
     applyRegions();
 }
@@ -81,24 +79,46 @@ void HomeOverlay::goHome() {
 }
 
 void HomeOverlay::setIpaRoot(const QString& root) {
-    ipaInstaller.setRoot(root);
+    ipaRoot = root;
+    view.rootContext()->setContextProperty(QStringLiteral("ipaAvailable"), !root.isEmpty());
+}
+
+void HomeOverlay::ensureIpaPicker() {
+    if (ipaPickerView) return;
+    ipaPickerView = new QQuickView();
+    ipaPickerView->setTitle(QStringLiteral("Install IPA"));
+    ipaPickerView->setFlags(Qt::Window | Qt::FramelessWindowHint);
+    ipaPickerView->setTransientParent(panel);
+    ipaPickerView->setColor(QColor(QStringLiteral("#000000")));
+    ipaPickerView->setResizeMode(QQuickView::SizeRootObjectToView);
+    ipaPickerView->rootContext()->setContextProperty(QStringLiteral("homeOverlay"), this);
+    ipaPickerView->rootContext()->setContextProperty(QStringLiteral("ipaInstaller"), &ipaInstaller);
+    ipaPickerView->rootContext()->setContextProperty(QStringLiteral("ipaAction"),
+        localized("Install IPA", "安装 IPA"));
+    ipaPickerView->rootContext()->setContextProperty("returnAction", localized("Return to iOS", "返回 iOS"));
+    ipaPickerView->rootContext()->setContextProperty("selectAction", localized("Choose IPA", "选择 IPA 文件"));
+    ipaPickerView->setSource(QUrl(QStringLiteral("qrc:/setup/IpaPicker.qml")));
 }
 
 void HomeOverlay::openIpaPicker() {
-    if (ipaPickerView.status() != QQuickView::Ready || !panel->screen()) return;
+    if (ipaRoot.isEmpty() || ipaPickerOpen || !panel->screen()) return;
+    ipaInstaller.setRoot(ipaRoot);
+    ensureIpaPicker();
+    if (!ipaPickerView || ipaPickerView->status() != QQuickView::Ready) return;
     ipaPickerOpen = true;
     view.hide();
-    ipaPickerView.setScreen(panel->screen());
-    ipaPickerView.setGeometry(panel->screen()->geometry());
-    ipaPickerView.showFullScreen();
-    ipaPickerView.raise();
-    ipaPickerView.requestActivate();
+    ipaPickerView->setScreen(panel->screen());
+    ipaPickerView->setGeometry(panel->screen()->geometry());
+    ipaPickerView->showFullScreen();
+    QMetaObject::invokeMethod(ipaPickerView->rootObject(), "beginSelection");
+    ipaPickerView->requestActivate();
 }
 
 void HomeOverlay::closeIpaPicker() {
-    ipaPickerView.hide();
+    if (!ipaPickerOpen) return;
+    ipaPickerView->hide();
     ipaPickerOpen = false;
-    panel->requestActivate();
+    if (panel->isVisible()) panel->requestActivate();
     updateVisibility();
 }
 
