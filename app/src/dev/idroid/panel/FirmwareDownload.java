@@ -393,7 +393,7 @@ final class FirmwareDownload {
                 if (!next.renameTo(list)) throw new IOException("cannot rename " + next);
             }
             try (RandomAccessFile file = new RandomAccessFile(part, "rw");
-                 FileOutputStream log = new FileOutputStream(list, true)) {
+                 FileOutputStream log = FirmwareChunkLog.append(list)) {
                 if (file.length() != size) file.setLength(size);
                 download(m, file.getChannel(), log, todo, got);
             }
