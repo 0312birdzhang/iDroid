@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
+    & "$PSScriptRoot/build-gpu-host.ps1"
     wsl.exe -d Ubuntu-22.04 -u pc -- bash sailfish/stage-rpm.sh
     if ($LASTEXITCODE) { throw 'Staging failed' }
     $stage = Get-Content build/sailfish-panel/stage.txt

@@ -10,7 +10,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File sailfish/build-rpm.ps1
 
 脚本使用 Ubuntu-22.04 的 `pc` 用户，`stage-rpm.sh` 在 `/home/pc/code` 下新建独立目录并记录到 `build/sailfish-panel/stage.txt`。脚本会处理许可证、desktop、service 和 spec 的换行，使用 WSL root 调用 `/srv/sailfishos/sdks/sfossdk/sdk-chroot -u pc -m all`，加载 `/home/pc/.hadk.env` 后执行 `mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build`。成功后校验摘要并导出到 `build/sailfish-panel/`。暂存目录保留供排查。
 
-该命令复用 `build/` 里的内核、fwprep、GPU 和 guest 文件。修改这些组件后先执行下一节相应步骤。主线 Linux 平板需要额外暂存 `build/mainline-gpu/dma/`，按 [README](README.md) 的 `--with mainline` 流程构建。
+该命令复用 `build/` 里的内核、fwprep、GPU 库和 guest 文件。修改这些组件后先执行下一节相应步骤。主线 Linux 平板需要额外暂存 `build/mainline-gpu/dma/`，按 [README](README.md) 的 `--with mainline` 流程构建。
+
+从 0.7.1-5 开始，PowerShell 每次调用 `build-gpu-host.ps1` 重编 Android GPU host。默认使用 `D:/android_sdk/ndk/28.2.13676358`，其他位置设置 `$env:ANDROID_NDK` 指向 Windows NDK 根目录。首次构建在 LF 检出的仓库运行 `bash scripts/gpu-sources.sh reims-vgpu`，准备 `work/src/reims-vgpu` 的头文件。先运行下方 `prepare-gpu.py` 准备链接库。生成的 `build/libgpuhost.so` 在 SDK 暂存时覆盖 APK 旧 host，保留 v0.7 的 wire 3 Metal bundle、Vulkan 库和编译助手。不要跳过 PowerShell 入口直接复用旧暂存目录。修改 `tools/fwprep` 后也需先重建它，旧版本不认识 `cache -screen-only`。
 
 ## 首次准备或更新组件
 

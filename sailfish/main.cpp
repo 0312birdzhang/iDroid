@@ -147,11 +147,11 @@ void stopProcess(QProcess& process, int timeout) {
     }
 }
 
-QString runFwprep(const QStringList& arguments) {
+QString runFwprep(const QStringList& arguments, int timeout = 10000) {
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
     process.start(packagedFwprep(), arguments, QIODevice::ReadOnly);
-    if (!process.waitForFinished(10000)) {
+    if (!process.waitForFinished(timeout)) {
         const QString error = process.errorString();
         stopProcess(process, 500);
         return error;
@@ -314,10 +314,22 @@ public:
             fail(localized("Could not lock the prepared iOS system.", "无法独占当前 iOS 系统。"));
             return;
         }
+        if (qgetenv("IDROID_IAP_IN") == "1") {
+            const QDir cacheDir(root + QStringLiteral("/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"));
+            if (!cacheDir.canonicalPath().startsWith(QDir(root).canonicalPath() + QLatin1Char('/'))) {
+                fail(localized("Invalid screen cache directory.", "屏幕缓存目录无效。"));
+                return;
+            }
+            if (!QFileInfo(cacheDir.filePath(QStringLiteral("idroid-screen-v6"))).isFile()) {
+                const QString error = runFwprep({QStringLiteral("cache"), QStringLiteral("-screen-only"), cacheDir.path()}, -1);
+                if (!error.isEmpty()) { fail(error); return; }
+            }
+        }
         // Install the bridge and register its Mach service before starting launchd.
         const QString dnsError = prepareDaemon(root, dnsDaemon);
         const QString ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
         const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root});
+        if (!jobError.isEmpty() && qgetenv("IDROID_IAP_IN") == "1") { fail(jobError); return; }
         if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
         else qWarning() << "IPA installer unavailable" << ipaError << jobError;
         if (dnsError.isEmpty())

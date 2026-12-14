@@ -660,6 +660,10 @@ var activePatches = codePatches
 // for restoreFile - made half way, they would look made already on the next run, and
 // their words could never be kept for ikernel to put back.
 func applyCodePatches(b []byte) (int, error) {
+	return applyPatches(b, activePatches)
+}
+
+func applyPatches(b []byte, patches []codePatch) (int, error) {
 	maps, err := plainMappings(b)
 	if err != nil {
 		return 0, err
@@ -670,8 +674,8 @@ func applyCodePatches(b []byte) (int, error) {
 	}
 	var todo []located
 	done := 0
-	for i := range activePatches {
-		p := &activePatches[i]
+	for i := range patches {
+		p := &patches[i]
 		for _, m := range maps {
 			if p.addr < m.addr || p.addr >= m.addr+m.size {
 				continue
@@ -1025,14 +1029,18 @@ func cacheCmd(args []string) error {
 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	screen := fl.Bool("screen-only", false, "update the screen bridge in a prepared iPhone 24B156 cache")
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
 	fl.Parse(args)
-	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
+	if fl.NArg() != 1 || (*from != "" && *patchOnly) || (*screen && (*from != "" || *patchOnly)) {
 		usage()
 	}
 	dir := fl.Arg(0)
+	if *screen {
+		return updateScreenCache(dir)
+	}
 	if *patchOnly {
 		return patchCache(dir)
 	}

@@ -988,7 +988,10 @@ class Host {
   // their waiters, the ring armed and looked at again; then the accelerator's look at the
   // queues' rings (RgfxAccelerator::queueInterrupt), which wakes a process's completion thread
   // for a ring whose producer moved and that holds records the process has not taken.
-  static constexpr uint64_t kPoolBase = 1ull << 36, kPoolSize = 1ull << 32;
+#ifndef __ANDROID__
+  static constexpr uint64_t kPoolBase = 1ull << 36;
+#endif
+  static constexpr uint64_t kPoolSize = 1ull << 32;
   struct Change { uint64_t at; void* ptr; uint64_t len; };
   std::vector<Change> changes_;
   struct Piece { int fd; uint64_t length; };

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 stage=$(mktemp -d "$HOME/code/idroid-rpm.XXXXXXXX")
 echo "SDK staging directory: $stage"
 rsync -aR LICENSE sailfish tools/display-relay.c kernel/display_link.h kernel/avc_protocol.h build/sailfish-kernel/ikernel build/guest-location/idroid-gps.dylib build/sailfish-gpu --exclude='*.apk' --exclude='/build/sailfish-gpu/ikernel' "$stage/"
+install -m755 build/libgpuhost.so "$stage/build/sailfish-gpu/libgpuhost.so"
 sed -i 's/\r$//' "$stage"/LICENSE "$stage"/sailfish/*.{desktop,service} "$stage"/sailfish/rpm/*.spec
 chmod 644 "$stage"/LICENSE
 mkdir -p build/sailfish-panel

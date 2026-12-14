@@ -70,10 +70,18 @@ stage=$(mktemp -d)
 )
 ```
 
+## 2026-12-14 第四阶段
+
+- 0.7.1-5 改用本分支的 GPU host，支持 `kScalerSurfaceLock`。合并时出现两份操作同一行的 0022 补丁。保留 v0.7 自带的 `rgfxListenerQueue` 和测试，移除 PR 中重复的固定串行队列实现。独立 `work/src/reims-vgpu` 在 `idroid` 分支重放并用 `scripts/gpu-sources.sh save reims-vgpu` 导出，24 个补丁核对通过。APK 的 bundle 有 `IOSurfaceSharedEventListener` 类名，本次沿用该签名 bundle，未在 Xcode 重编。Linux 原生 GPU 后端未测试。
+- `guest/vt_bridge.c` 已通过 `tools/fwprep/vt_bridge_generated.go` 进入 fwprep。开启 `IDROID_IAP_IN=1` 时，面板在系统锁内、启动 launchd 之前调用 `fwprep cache -screen-only DIR`，随后由原来的 `fwprep job` 更新启动任务。只支持实测 iPhone14,7 24B156 缓存 UUID。先校验 `.06` 和 `.05` 的五处内容，保留变化文件的硬链接，再按适配器、调用方顺序逐文件原子替换，最后写 `idroid-screen-v6`。中断后用相同命令重试。每个文件独立替换，两个文件不构成单次事务。关闭开关不会自动回滚。
+- 如需手动回滚，先完全停止 Guest 和面板，进入 `root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`。核实是本轮迁移产生的备份，删除 `idroid-screen-v6`，依次把 `.05`、`.06` 对应的 `dyld_shared_cache_arm64e.0N.before-screen-v6` 改回原名。仅恢复有备份的文件。如果备份和原文件仍是同一 inode，保留原文件即可。下次普通启动不设 `IDROID_IAP_IN`。
+- `go test ./...` 通过。RPM 构建时间 `1797211875`，SHA-256 `5c3c1ce5f0d22f69c47be13d212c6b066cb3069333c67fea7d3f1707a8843cc1`，摘要通过，rpmlint 仍有 5 个错误和 5 个警告。包内 host SHA-256 `9aa4d21e3d5717e766b151b2103c99c14b030789d6c26cd405b760d754e89df0`，fwprep `93f51e0993e56a0d16209d2198033e5f65497cf1387cd435fd76efcb4e970822`，后者经 SDK 处理后与打包前文件不同，测试使用解包版本。
+- Jolla Phone 临时目录放入 RPM 解出的 GPU 目录内四个 `.so`、fwprep 和 `sailfish/tests/{gpu-scaler,screen-cache}.py`。普通用户执行 `python3 gpu-scaler.py`，实测 wire 3 握手成功，操作 15 对无效区间、无导出事件分别返回 `0xe00002c2`、`0xe00002d8`，操作 13 返回成功。终止测试进程记录 `quiesced (not clean)`。尚未测量真实外接屏事件和回读。执行 `python3 screen-cache.py ~/iDroid/iPhone14,7_27.2.1_24B156/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`，旧缓存副本通过迁移、重复执行、逐文件哈希回滚及截断 `.05` 拒绝测试。临时文件已清理，原缓存没有迁移标记，手机仍安装 0.7.1-1。
+
 ## 下一阶段
 
 1. 在 Jolla Phone 验证断线状态和 iOS en0。检查冷启动时序。
 2. 使用已配对 WinPlay 验证真实 NewConnection、RFCOMM 密钥长度可读性、iOS bluetoothd 协商及断开重连。
-3. 验证 Guest VT 桥和旧系统屏幕缓存更新与回滚。带负载复测强制关键帧耗时。
-4. 重建 GPU host 和对应 bundle。当前开发包沿用 v0.7 APK GPU 资源，缺少新 `kScalerSurfaceLock` 操作，不能用于确认外接屏出图。
+3. 验证真实 Guest VT 桥回调和外接屏共享事件的 ready、回读、release 顺序。带负载复测强制关键帧耗时。
+4. 验证 v0.7 bundle 在真实 CarPlay 会话下的 IOSurface 监听器回调及显示器断开后的清理。
 5. 分别验收 WinPlay 出图、点击、滑动、返回、持续帧率、音频和重连。上游固定的 WinPlay 显示器 UUID 需在实体车机阶段验证动态匹配。
