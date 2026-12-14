@@ -287,8 +287,9 @@ one per line, which replaces the host's `-v` for that boot.
   `files/ikernel.log`.
 - `HOST_ENV='REIMS_VGPU_LOG=warn,reims_vgpu::trip=debug'`: the library's own times for
   each stage of a command buffer (it costs frame rate).
-- `ikernel --log frames`: besides the swaps, the calls made to the host a second, with
-  their time.
+- `ikernel --log frames`: besides the swaps, each process's `gpu calls:` line gives the
+  time spent in calls, the slowest selector and the count returning an error. Match the
+  host PID to the client in gpu-host's log. Completion waits (0x107) are excluded.
 - `tests/guest/metaltri.m` also builds and runs on a Mac against the Mac's Metal: what a
   test expects is worth checking there before the transport is blamed.
 
