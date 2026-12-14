@@ -7,21 +7,16 @@ Item {
     property real positionX: Math.max(0, Math.min(1, savedHomeX))
     property real positionY: Math.max(0, Math.min(1, savedHomeY))
     property bool expanded: false
-    property real buttonSize: Math.min(Theme.itemSizeSmall, Math.max(0, root.width - 2 * gap) / 3, root.height)
+    property real buttonSize: Math.min(Theme.itemSizeSmall, root.width, Math.max(0, root.height - 2 * gap) / 3)
     property real gap: Theme.paddingSmall
-    property real groupWidth: expanded ? 3 * buttonSize + 2 * gap : buttonSize
-    property real anchorX: positionX * Math.max(0, root.width - buttonSize)
-    property real groupX: expanded
-                          ? Math.max(0, Math.min(root.width - groupWidth,
-                                                  anchorX - (groupWidth - buttonSize) / 2))
-                          : anchorX
-    property real groupY: positionY * Math.max(0, root.height - buttonSize)
+    property real groupHeight: expanded ? 3 * buttonSize + 2 * gap : buttonSize
+    property real groupX: positionX * Math.max(0, root.width - buttonSize)
+    property real groupY: Math.min(positionY * (root.height - buttonSize), Math.max(0, root.height - groupHeight))
+    function buttonY(index) { return groupY + index * (buttonSize + gap) }
     function updateRegion() {
-        var rects = [Qt.rect(groupX, groupY, buttonSize, buttonSize)]
-        if (expanded) {
-            rects.push(Qt.rect(groupX + buttonSize + gap, groupY, buttonSize, buttonSize))
-            rects.push(Qt.rect(groupX + 2 * (buttonSize + gap), groupY, buttonSize, buttonSize))
-        }
+        var rects = []
+        for (var i = 0; i < (expanded ? 3 : 1); ++i)
+            rects.push(Qt.rect(groupX, buttonY(i), buttonSize, buttonSize))
         homeOverlay.setButtonRects(rects)
     }
     onExpandedChanged: updateRegion()
@@ -55,7 +50,7 @@ Item {
             property real pressY
             property bool moved: false
             onPressed: {
-                initialX = root.anchorX
+                initialX = root.groupX
                 initialY = root.groupY
                 var p = mapToItem(root, mouse.x, mouse.y)
                 pressX = p.x
@@ -82,11 +77,11 @@ Item {
         delegate: Rectangle {
             visible: root.expanded
             opacity: action.enabled ? 1 : 0.5
-            property bool homeButton: index === 0
+            property bool homeButton: index === 1
             width: root.buttonSize
             height: width
-            x: root.groupX + (index + 1) * (root.buttonSize + root.gap)
-            y: root.groupY
+            x: root.groupX
+            y: root.buttonY(index + 1)
             radius: width / 2
             color: action.pressed ? "#dd505050" : "#bb202020"
             border.color: "#bbffffff"
@@ -121,9 +116,12 @@ Item {
                 anchors.fill: parent
                 enabled: homeButton || ipaAvailable
                 onClicked: {
-                    root.expanded = false
-                    if (homeButton) homeOverlay.goHome()
-                    else homeOverlay.openIpaPicker()
+                    if (homeButton) {
+                        homeOverlay.goHome()
+                    } else {
+                        root.expanded = false
+                        homeOverlay.openIpaPicker()
+                    }
                 }
             }
         }

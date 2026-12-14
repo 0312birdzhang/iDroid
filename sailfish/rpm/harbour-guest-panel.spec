@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.8.0
-Release:    1
+Release:    2
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -114,6 +114,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Mon Dec 14 2026 iOS Panel - 0.8.0-2
+- Stack Close, Install IPA and Home vertically. Keep Home available for double taps.
+
 * Mon Dec 14 2026 iOS Panel - 0.8.0-1
 - Merge upstream v0.8 and Sailfish CarPlay. Refresh the GPU and guest components.
 - Add experimental watchOS 27.2 setup, Metal bundle and Digital Crown controls.
