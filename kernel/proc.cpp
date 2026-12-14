@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "bluetooth.h"
 #include "proc.h"
 
 #include "battery.h"
@@ -246,6 +247,11 @@ int guest_env(const char* gpath, const char** out) {
     }
   if (install_gps) out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-gps.dylib";
   if (g_panel_env) out[n++] = g_panel_env;
+  if (!strcmp(gpath, "/usr/sbin/bluetoothd") && bluetooth::enabled()) {
+    for (int i = 0; i < n; ++i)
+      if (!strncmp(out[i], "BT_HCI_TRANSPORT=", 17)) return n;
+    out[n++] = "BT_HCI_TRANSPORT=VIRT:VIRT:/dev/idroid-bt";
+  }
   return n;
 }
 
