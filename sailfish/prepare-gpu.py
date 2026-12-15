@@ -8,12 +8,13 @@ from urllib.request import urlopen
 import zipfile
 
 
-RELEASE_TAG = "v0.8"
+RELEASE_TAG = "beta"
+REVISION = "4bab87218827e9e350e56895a2470362c061c0e1"
 RELEASE = f"https://github.com/tiann/iDroid/releases/download/{RELEASE_TAG}/iDroid-{RELEASE_TAG}.apk"
-RELEASE_SHA256 = "f4846666616cb02c66ad9726ec48fa128c6869a0c5bf2a6d42f516f5e121ad13"
+RELEASE_SHA256 = "5d4d39bca9780f3231069c6fffa843451d55eb36e4fa37024b5b018e7c3ee164"
 UPSTREAM = {
     "reims-vgpu": "abc5591f05303feed659d4236edfdef15c03aec7",
-    "metal2vulkan": "ea3ae5c095719234b213ec521b67e16b5dffc6d5",
+    "metal2vulkan": "88dec0fc4b5921f9caf891d4cd4775571c7bed53",
 }
 
 
@@ -42,7 +43,7 @@ def main():
             files[path] = apk.read("assets/gpu/" + path)
             files["watch/" + path] = apk.read("assets/gpu-watch/" + path)
 
-    source_links = [f"https://github.com/tiann/iDroid/tree/{RELEASE_TAG}"]
+    source_links = [f"https://github.com/tiann/iDroid/tree/{REVISION}"]
     for project, revision in UPSTREAM.items():
         source_links.append(f"https://github.com/steelbrain/{project}/tree/{revision}")
         files[f"licenses/{project}.txt"] = download(

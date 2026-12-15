@@ -71,6 +71,7 @@ bool watch_network(int fd) {
   route_source = fd;
   return true;
 }
+void wake_timers() {}
 void socket_waiting(int) {}
 void socket_ready(int) {}
 void socket_connecting(int) {}
@@ -125,6 +126,16 @@ uint32_t net_host_index(uint32_t index) { return index == 1 || index == 4 ? inde
 uint32_t net_guest_index(uint32_t index) { return net_host_index(index); }
 uint32_t net_functional_type() { return 3; }
 uint32_t net_ipv4_source() { return route_addr; }
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!vm::range_in_guest(src, n)) return false;
+  memcpy(dst, reinterpret_cast<void*>(src), n);
+  return true;
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+  memcpy(reinterpret_cast<void*>(dst), src, n);
+  return true;
+}
 }
 
 using namespace idroid;
