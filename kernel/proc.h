@@ -40,6 +40,10 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a);
 trap::Sys fork();
 trap::Sys wait4(trap::Ctx& c, const uint64_t* a);
 trap::Sys kill(trap::Ctx& c, const uint64_t* a);
+// proc_info(PROC_INFO_CALL_TERMINATE)'s action: send SIGKILL to a guest process (the
+// memorystatus clean-process path) and wake its parent's child-event waiters.
+// Returns 0 or a Darwin errno.
+int terminate_process(int32_t pid);
 trap::Sys getppid();
 // The guest path of a process's executable (false: no such process).
 bool path_of(int32_t pid, char* out, size_t cap);

@@ -1835,6 +1835,39 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
   }
 }
 
+// The action of XNU's proc_terminate(pid, &sig): it sends the chosen signal and its caller
+// (launchd) then waits for the process to exit; libproc takes the signal from proc_info's
+// return value. iDroid has no memorystatus dirty state, so use the clean-process SIGKILL
+// path that launchd takes for the loginwindow prelogin jobs.
+int terminate_process(int32_t gpid) {
+  pid_t hpid;
+  {
+    shm::Hold h(g->lock);
+    Proc* p = by_pid(gpid);
+    if (!p || p->exited || p->host_pid <= 0) return d::ESRCH_;
+    hpid = p->host_pid;
+  }
+  if (::kill(hpid, SIGKILL) != 0) return d::err(errno);
+  // The same completion as kill's SIGKILL: its parent looks for dead children when the
+  // process events change, so wait briefly for the host side to become a zombie and wake
+  // the waiters.
+  for (int i = 0; i < 50; ++i) {
+    char path[40], buf[128];
+    snprintf(path, sizeof path, "/proc/%d/stat", hpid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) break;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) break;
+    buf[n] = 0;
+    const char* paren = strrchr(buf, ')');
+    if (paren && (paren[2] == 'Z' || paren[2] == 'X')) break;
+    usleep(2000);
+  }
+  shm::wake_all(&g->events);
+  return 0;
+}
+
 // kill(pid, signum, posix)
 trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   int32_t gpid = static_cast<int32_t>(a[0]);
