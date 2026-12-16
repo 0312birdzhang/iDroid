@@ -45,6 +45,7 @@ EXPECTED_HOST_ORDER = [
     "cputopotest",
     "iosurfacetest",
     "plainformtest",
+    "panelreadtest",
     "regiontest",
     "commpagetest",
     "aiotest",
