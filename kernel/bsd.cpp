@@ -47,6 +47,7 @@
 #include "download.h"
 #include "loader.h"
 #include "log.h"
+#include "lock.h"
 #include "memobj.h"
 #include "path.h"
 #include "shm.h"
@@ -633,6 +634,12 @@ ssize_t pipe_write(int fd, Write op, ShortWrite short_write) {
   return result;
 }
 
+// Keep validation and hole punching on one description. Closing even a
+// private dup would discard POSIX record locks held by the guest process.
+// Stripe by destination so unrelated close/dup calls can proceed.
+Lock fd_slots[256];
+Lock& fd_slot(int fd) { return fd_slots[static_cast<unsigned>(fd) % std::size(fd_slots)]; }
+
 Sys do_fcntl(const uint64_t* a) {
   int fd = static_cast<int>(a[0]);
   int cmd = static_cast<int>(a[1]);
@@ -700,6 +707,24 @@ Sys do_fcntl(const uint64_t* a) {
       memcpy(gp<char>(arg), guest, len);
       gp<char>(arg)[len] = '\0';
       return Sys::ok();
+    }
+    case 99: {  // F_PUNCHHOLE, fpunchhole_t from Darwin sys/fcntl.h
+      struct Range { uint32_t flags, reserved; int64_t offset, length; } range;
+      Hold guard(fd_slot(fd));
+      int flags = fcntl(fd, F_GETFL);
+      if (flags < 0) return Sys::fail(d::err(errno));
+      if (!copy_in(&range, arg, sizeof range)) return Sys::fail(d::EFAULT_);
+      if ((flags & O_ACCMODE) == O_RDONLY || range.flags || is_log_file(fd)) return Sys::fail(d::EPERM_);
+      if (d::is_macos_sealed_fd(fd)) return Sys::fail(d::EROFS_);
+      struct stat st;
+      if (fstat(fd, &st)) return Sys::fail(d::err(errno));
+      // Use the guest volume's block size (fill_statfs), independent of
+      // the host page size. Linux would silently zero a partial block.
+      if (!S_ISREG(st.st_mode) || fd_is_disk(fd, &st) || range.reserved || range.offset < 0 || range.length < 0 ||
+          range.offset > INT64_MAX - range.length || (range.offset | range.length) % 4096)
+        return Sys::fail(d::EINVAL_);
+      if (!range.length || range.offset >= st.st_size) return Sys::ok();
+      return host(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, range.offset, range.length));
     }
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
@@ -1318,6 +1343,20 @@ void reset_sync_after_fork() {
   g_rw_lock.store(0);
 }
 
+void reset_fd_slots_after_fork() {
+  for (auto& slot : fd_slots) new (&slot) Lock();
+}
+
+int close_guest_slot(int fd) {
+  Hold guard(fd_slot(fd));
+  return close(fd);
+}
+
+int replace_guest_slot(int from, int to, int flags) {
+  Hold guard(fd_slot(to));
+  return flags ? dup3(from, to, flags) : dup2(from, to);
+}
+
 namespace {
 
 Sys psynch_mutexwait(uint64_t m) {
@@ -1641,7 +1680,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         net_fd_closed(fd);
       }
       int lo = fd >= 0 ? net_lo_closing(fd) : -1;
-      Sys r = host(close(fd));
+      Sys r = host(close_guest_slot(fd));
       net_lo_closed(lo);
       return r;
     }
@@ -1696,7 +1735,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         net_fd_closed(to);
         lo = net_lo_closing(to);
       }
-      Sys r = duplicated(from, dup2(from, to));
+      Sys r = duplicated(from, replace_guest_slot(from, to, 0));
       net_lo_closed(lo);
       return r;
     }
@@ -1712,7 +1751,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         net_fd_closed(to);
         lo = net_lo_closing(to);
       }
-      Sys r = duplicated(from, dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0),
+      Sys r = duplicated(from, replace_guest_slot(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0),
                          flags & d::O_CLOFORK_);
       net_lo_closed(lo);
       return r;
