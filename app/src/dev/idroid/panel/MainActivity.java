@@ -165,6 +165,11 @@ public final class MainActivity extends Activity {
     };
 
     @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(AppLanguage.wrap(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         visible = self;
@@ -686,6 +691,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!isFinishing() && AppLanguage.needsRefresh(this)) {
+            recreate();
+            return;
+        }
         resumed = true;
         syncMacDisplay();
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());

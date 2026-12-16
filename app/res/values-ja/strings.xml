@@ -184,6 +184,13 @@
     <string name="settings_beta">ベータ版を受け取る</string>
     <string name="settings_beta_detail">コードが更新されるたびにビルドされるベータ版も通知します</string>
     <string name="settings_beta_note">ベータ版はテストされずに公開されます。オフにしても、インストール済みのベータ版は次の正式リリースまでそのまま残ります（Android では新しいバージョンの上に古いバージョンをインストールできません）。</string>
+    <string name="settings_language">言語</string>
+    <string name="settings_language_app">アプリの言語</string>
+    <string name="settings_language_system">システムの既定値</string>
+    <string name="settings_language_note">iDroid の画面はこの言語を使用します。</string>
+    <string name="settings_language_guest">ゲストシステムの言語</string>
+    <string name="settings_language_guest_system">Android に従う</string>
+    <string name="settings_language_guest_note">ゲストシステムは次回の起動時にこの言語を使用します。</string>
     <string name="settings_device">デバイス</string>
     <string name="settings_device_current">現在実行中</string>
     <string name="settings_device_switch">%1$s に切り替えますか？</string>

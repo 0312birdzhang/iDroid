@@ -189,6 +189,13 @@
     <string name="settings_beta">接收测试版</string>
     <string name="settings_beta_detail">同时提示由最新代码构建的测试版（每次代码更新都会构建）</string>
     <string name="settings_beta_note">测试版发布前未经测试。关闭后，已安装的测试版会保留到下一个正式版：安卓不能用旧版本覆盖安装新版本。</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_language_app">应用语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_language_note">iDroid 界面使用此语言。</string>
+    <string name="settings_language_guest">客体系统语言</string>
+    <string name="settings_language_guest_system">跟随 Android</string>
+    <string name="settings_language_guest_note">客体系统将在下次启动时使用此语言。</string>
     <string name="settings_device">设备</string>
     <string name="settings_device_current">当前运行</string>
     <string name="settings_device_switch">切换到 %1$s？</string>
