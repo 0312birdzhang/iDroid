@@ -59,6 +59,7 @@ final class MacControls extends FrameLayout {
     private static final int HID_RGUI = MacKeyMap.HID_RGUI;
     static final String PREFS = "mac-controls", PREF_SWAP_ALT_CMD = "swap-alt-cmd";
     static final String PREF_KEYBOARD_BUTTON = "mac_keyboard_button";
+    static final String PREF_TOP_HANDLE = "mac_top_handle";
     private static final long AUTO_CLOSE_MS = 180;
 
     private final Supplier<PanelLink> linkSupplier;
@@ -73,6 +74,10 @@ final class MacControls extends FrameLayout {
                     showKeyboardButton = prefs.getBoolean(PREF_KEYBOARD_BUTTON, true);
                     updateOverlayVisibility();
                 }
+                if (key == null || PREF_TOP_HANDLE.equals(key)) {
+                    showTopHandle = prefs.getBoolean(PREF_TOP_HANDLE, true);
+                    updateOverlayVisibility();
+                }
             };
     private final InputSink inputSink;
     private final View topHandle;
@@ -82,7 +87,7 @@ final class MacControls extends FrameLayout {
     private ImageButton trackpadBtn;
     private TextView barKeyboardBtn, ctrlBtn, altBtn, cmdBtn, swapAltCmdBtn;
     private boolean ctrlLatched, altLatched, cmdLatched, swapAltCmd;
-    private boolean trackpadMode, showKeyboardButton, externalDisplayActive;
+    private boolean trackpadMode, showKeyboardButton, showTopHandle, externalDisplayActive;
     private boolean barOpen, keyboardOpen;
     private int topInset;
     private final java.util.BitSet pressedKeys = new java.util.BitSet();
@@ -99,6 +104,7 @@ final class MacControls extends FrameLayout {
         this.panelPrefs = context.getSharedPreferences("panel", Context.MODE_PRIVATE);
         this.trackpadMode = panelPrefs.getBoolean(PanelView.MAC_TRACKPAD, false);
         this.showKeyboardButton = panelPrefs.getBoolean(PREF_KEYBOARD_BUTTON, true);
+        this.showTopHandle = panelPrefs.getBoolean(PREF_TOP_HANDLE, true);
         this.swapAltCmd = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getBoolean(PREF_SWAP_ALT_CMD, false);
         this.hideOverlay = MacDesktop.effectiveHideOverlay(MacDesktopPrefs.load(context));
@@ -363,6 +369,7 @@ final class MacControls extends FrameLayout {
         panelPrefs.registerOnSharedPreferenceChangeListener(panelPrefChanged);
         trackpadMode = panelPrefs.getBoolean(PanelView.MAC_TRACKPAD, false);
         showKeyboardButton = panelPrefs.getBoolean(PREF_KEYBOARD_BUTTON, true);
+        showTopHandle = panelPrefs.getBoolean(PREF_TOP_HANDLE, true);
         updateTrackpadChip();
         updateOverlayVisibility();
         requestApplyInsets();
@@ -416,6 +423,7 @@ final class MacControls extends FrameLayout {
                 .getBoolean(PREF_SWAP_ALT_CMD, false);
         trackpadMode = panelPrefs.getBoolean(PanelView.MAC_TRACKPAD, false);
         showKeyboardButton = panelPrefs.getBoolean(PREF_KEYBOARD_BUTTON, true);
+        showTopHandle = panelPrefs.getBoolean(PREF_TOP_HANDLE, true);
         hideOverlay = MacDesktop.effectiveHideOverlay(MacDesktopPrefs.load(getContext()));
         styleChip(swapAltCmdBtn, swapAltCmd);
         updateTrackpadChip();
@@ -432,7 +440,7 @@ final class MacControls extends FrameLayout {
     private void updateOverlayVisibility() {
         boolean desktopHidden = hideOverlay && hardwareKeyboard;
         boolean open = barOpen || keyboardOpen;
-        topHandle.setVisibility(open || desktopHidden ? GONE : VISIBLE);
+        topHandle.setVisibility(open || desktopHidden || !showTopHandle ? GONE : VISIBLE);
         toggleBtn.setVisibility(open || desktopHidden || !showKeyboardButton ? GONE : VISIBLE);
     }
 

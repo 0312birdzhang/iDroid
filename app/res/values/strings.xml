@@ -259,7 +259,9 @@
     <string name="settings_mac_trackpad">Trackpad</string>
     <string name="settings_mac_touch_external">When macOS is shown on an external screen, this device acts as a trackpad.</string>
     <string name="settings_mac_keyboard_button">Floating keyboard button</string>
-    <string name="settings_mac_keyboard_button_detail">Show the ⌨ button in the bottom-right corner. You can still open the keyboard from the top bar.</string>
+    <string name="settings_mac_keyboard_button_detail">Show the ⌨ button in the bottom-right corner. You can still open the keyboard from the top bar when its handle is enabled; hiding both requires re-enabling one in Settings.</string>
+    <string name="settings_mac_top_handle">Top shortcut pull-down handle</string>
+    <string name="settings_mac_top_handle_detail">Show the pull-down shortcut bar handle at the top center of the menu bar. Hiding both this handle and the floating keyboard button requires re-enabling one in Settings to open the on-screen keyboard.</string>
     <string name="mac_bar_handle_desc">Open Mac controls bar</string>
     <string name="settings_refresh">Refresh rate</string>
     <string name="settings_refresh_auto">Auto</string>

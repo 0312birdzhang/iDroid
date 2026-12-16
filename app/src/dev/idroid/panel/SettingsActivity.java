@@ -448,6 +448,10 @@ public final class SettingsActivity extends Activity {
             ui.switchRow(input, getString(R.string.settings_mac_keyboard_button),
                     getString(R.string.settings_mac_keyboard_button_detail), kbButton,
                     (button, checked) -> prefs.edit().putBoolean(MacControls.PREF_KEYBOARD_BUTTON, checked).apply());
+            boolean topHandle = prefs.getBoolean(MacControls.PREF_TOP_HANDLE, true);
+            ui.switchRow(input, getString(R.string.settings_mac_top_handle),
+                    getString(R.string.settings_mac_top_handle_detail), topHandle,
+                    (button, checked) -> prefs.edit().putBoolean(MacControls.PREF_TOP_HANDLE, checked).apply());
             ui.footer(input, getString(R.string.settings_mac_touch_external));
         }
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this);

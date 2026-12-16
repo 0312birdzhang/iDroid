@@ -257,7 +257,9 @@
     <string name="settings_mac_trackpad">触控板</string>
     <string name="settings_mac_touch_external">macOS 显示在外接屏幕上时，本机会作为触控板。</string>
     <string name="settings_mac_keyboard_button">悬浮键盘按钮</string>
-    <string name="settings_mac_keyboard_button_detail">在右下角显示 ⌨ 按钮。关闭后仍可从顶部下拉栏打开键盘。</string>
+    <string name="settings_mac_keyboard_button_detail">在右下角显示 ⌨ 按钮。开启顶部快捷栏下拉条时仍可从顶部栏打开键盘；若两者都关闭，需回设置重新开启其一。</string>
+    <string name="settings_mac_top_handle">顶部快捷栏下拉条</string>
+    <string name="settings_mac_top_handle_detail">在菜单栏顶部居中显示下拉快捷键条。若同时关闭此项与悬浮键盘按钮，需回设置重新开启其一才能打开屏幕键盘。</string>
     <string name="mac_bar_handle_desc">展开 Mac 控制栏</string>
     <string name="settings_refresh">刷新率</string>
     <string name="settings_refresh_auto">自动</string>
