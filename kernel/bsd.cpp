@@ -392,7 +392,7 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (avc::requested && (!strcmp(host_path, avc::kDevice) || !strcmp(host_path, avc::kHevcDevice))) {
     unsigned codec = !strcmp(host_path, avc::kDevice) ? avc::kAvc : avc::kHevc;
     if (!(avc::registered.load() & codec)) return Sys::fail(d::EACCES_);
-    if (strcmp(g_exe_path, avc::kService) || (lflags & O_ACCMODE) != O_RDWR)
+    if (!avc::is_service(g_exe_path) || (lflags & O_ACCMODE) != O_RDWR)
       return Sys::fail(d::EACCES_);
     return open_bridge(lflags | O_CLOEXEC, "avc.sock", 0, codec);
   }
