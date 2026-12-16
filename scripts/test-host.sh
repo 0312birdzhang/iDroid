@@ -66,6 +66,7 @@ HOST_TESTS="
   aiotest
   shareabletest
   threadinfotest
+  pacgatest
   shmtest
   inocachetest
   procpathtest
@@ -164,6 +165,7 @@ if [ -x "$CXX" ]; then
   link_test sysctltest     tests/host/sysctltest.cpp
   link_test framehinttest  tests/host/framehinttest.cpp -ldl
   link_test peerwatchtest  tests/host/peerwatchtest.cpp
+  link_test pacgatest      tests/host/pacgatest.cpp kernel/pacga.cpp
   link_test keventidletest tests/host/keventidletest.cpp "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/log.o"
   link_test keventservicetest tests/host/keventservicetest.cpp "$OBJ/kevent.o"
   spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
@@ -338,6 +340,10 @@ if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
   # shellcheck disable=SC2086
   "${CXX_HOST:-c++}" -static $wq_objs -o build/host/workqtest
   rm -rf "$WQOBJ"
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/pacgatest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/pacgatest.cpp kernel/pacga.cpp -o build/host/pacgatest
 fi
 [ "$1" = build ] && exit 0
 if [ "$TARGET" = local ]; then
