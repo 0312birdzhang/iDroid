@@ -552,6 +552,68 @@ int main() {
     printf("should_shed_tier0(ZRAM 78%% but <=16 appex): FAILED (expected false)\n");
     failures++;
   }
+  // Levels by host memory: unchanged where it is ample, floored in bytes on an 8 GB phone.
+  {
+    const proc::ShedLevels big = proc::shed_levels(15447572);  // a 16 GB phone
+    const proc::ShedLevels mid = proc::shed_levels(11300000);  // a 12 GB phone
+    if (big.ondemand_pct != 12 || big.interactive_pct != 12 || big.severe_pct != 6 ||
+        mid.ondemand_pct != 12 || mid.interactive_pct != 12 || mid.severe_pct != 6) {
+      printf("shed_levels(16 GB, 12 GB): FAILED (expected the original 12/12/6)\n");
+      failures++;
+    }
+    const proc::ShedLevels small = proc::shed_levels(7594836);  // a Galaxy A56 (8 GB)
+    if (small.ondemand_pct != 17 || small.interactive_pct != 12 || small.severe_pct != 9) {
+      printf("shed_levels(8 GB): FAILED (got %ld/%ld/%ld, expected 17/12/9)\n", small.ondemand_pct,
+             small.interactive_pct, small.severe_pct);
+      failures++;
+    }
+    const proc::ShedLevels tiny = proc::shed_levels(3700000);  // a 4 GB phone
+    if (tiny.ondemand_pct != 34 || tiny.severe_pct != 11) {
+      printf("shed_levels(4 GB): FAILED (got %ld/%ld, expected 34/11: severe stays under 12)\n",
+             tiny.ondemand_pct, tiny.severe_pct);
+      failures++;
+    }
+    // 8 GB at 15% (1.1 GB available): idle widgets go whatever their number, but an
+    // interactive extension in use (a Share sheet confirming an IPA, Files reading an
+    // Android folder) and the WebKit helper of the page in use stay, as on a larger host.
+    const char* widget = "/private/var/containers/Bundle/Application/X/Weather.app/PlugIns/WeatherWidget.appex/WeatherWidget";
+    const char* share = "/private/var/containers/Bundle/Application/X/iDroid.app/PlugIns/Share.appex/Share";
+    const char* folder = "/Applications/Files.app/PlugIns/Folder.appex/Folder";
+    const char* webkit = "/System/Library/ExtensionKit/Extensions/com.apple.WebKit.WebContent.appex/com.apple.WebKit.WebContent";
+    const char* daemon = "/usr/libexec/duetexpertd";
+    const char* app = "/Applications/MobileSafari.app/MobileSafari";
+    struct {
+      const char* path;
+      long pct;
+      int want;
+    } cases[] = {
+        {widget, 15, 0}, {share, 15, -1}, {folder, 15, -1}, {webkit, 15, -1}, {daemon, 15, -1},
+        {share, 11, 0},  {folder, 11, 0}, {webkit, 11, -1}, {daemon, 11, -1},
+        {webkit, 8, 1},  {daemon, 8, 1},  {app, 8, -1},     {widget, 8, 0},
+    };
+    for (const auto& c : cases) {
+      int got = proc::shed_tier(c.path, c.pct, small);
+      if (got != c.want) {
+        printf("shed_tier(8 GB, %ld%%, %s): FAILED (got %d, expected %d)\n", c.pct, c.path, got, c.want);
+        failures++;
+      }
+    }
+    // A 16 GB host still keeps WebKit until 6%.
+    if (proc::shed_tier(webkit, 8, big) != -1 || proc::shed_tier(webkit, 5, big) != 1) {
+      printf("shed_tier(16 GB, WebKit at 8%% and 5%%): FAILED\n");
+      failures++;
+    }
+  }
+  // 8 GB: 15% available (1.1 GB) is below the 1.2 GB floor, with few widgets and no swap.
+  if (!proc::should_shed_tier0(7594836, 1139225, 0, 0, 0)) {
+    printf("should_shed_tier0(8 GB, 15%%): FAILED (expected true)\n");
+    failures++;
+  }
+  // 16 GB: 15% is above 12%, and with no swap and few widgets nothing is shed, as before.
+  if (proc::should_shed_tier0(15447572, 2317135, 0, 0, 0)) {
+    printf("should_shed_tier0(16 GB, 15%%): FAILED (expected false)\n");
+    failures++;
+  }
   if (!proc::should_shed_tier0(16000000, 3520000, 0, 0, 33)) {
     printf("should_shed_tier0(no swap + 33 appex at 22%% avail): FAILED (expected true)\n");
     failures++;
