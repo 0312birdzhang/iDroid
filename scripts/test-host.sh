@@ -79,6 +79,7 @@ HOST_TESTS="
   procpathtest
   fchmodexttest
   displayrefreshtest
+  displaygatetest
 "
 
 have_prebuilt_tests() {
@@ -202,6 +203,7 @@ if [ -x "$CXX" ]; then
   link_test procpathtest   tests/host/procpathtest.cpp "$OBJ/proc.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test fchmodexttest  tests/host/fchmodexttest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test displayrefreshtest tests/host/displayrefreshtest.cpp
+  link_test displaygatetest tests/host/displaygatetest.cpp
   wait_pool
   rm -rf "$OBJ"
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
@@ -390,6 +392,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/displayrefreshtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/displayrefreshtest.cpp -o build/host/displayrefreshtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/displaygatetest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/displaygatetest.cpp -o build/host/displaygatetest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then

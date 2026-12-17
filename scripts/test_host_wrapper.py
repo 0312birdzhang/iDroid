@@ -63,6 +63,7 @@ EXPECTED_HOST_ORDER = [
     "procpathtest",
     "fchmodexttest",
     "displayrefreshtest",
+    "displaygatetest",
     "workqtest",
     "locktest",
 ]
