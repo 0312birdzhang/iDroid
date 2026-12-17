@@ -221,6 +221,7 @@ bool g_verbose = false;
 bool g_trace_frames = false;  // --trace-frames: display stages on CLOCK_MONOTONIC
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
+bool g_trace_pipelines = false;  // Correlate device-loss records even when a command buffer never completes.
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
 bool g_frame_hint = true;  // --no-frame-hint: no performance hint session (frame_hint.hpp)
 
@@ -2031,7 +2032,7 @@ class Host {
                  type == RGFX_CMD_PAGES_BUFFER_ADDRESS ||
                  (type == RGFX_CMD_LIBRARY_FROM_REGION && last_library_chunk(struct_in, size)))
           reply_type = RGFX_EVT_COMPLETE;
-        if (g_trace) note_texture(struct_in, size);
+        if (g_trace || (g_trace_pipelines && pipeline)) note_texture(struct_in, size);
         if (g_verbose) {
           // For the client's `calls:` line: which messages still come one a call.
           std::lock_guard<std::mutex> hold(lock_);
@@ -2521,15 +2522,24 @@ class Host {
       RgfxComputePipelineCreate m;
       memcpy(&m, message, sizeof m);
       if (m.name_offset > size || m.name_len > size - m.name_offset) return;
+      if (g_trace_pipelines)
+        say("pipeline 0x%llx compute %.*s", (unsigned long long)obj_id, (int)m.name_len, message + m.name_offset);
+      if (!g_trace) return;
       std::lock_guard<std::mutex> hold(trace_lock_);
       if (names_.size() > 20000) names_.clear();
       names_[obj_id] = std::string(reinterpret_cast<const char*>(message) + m.name_offset, m.name_len);
       return;
     } else if (h.type == RGFX_CMD_RENDER_PIPELINE_CREATE && size >= sizeof(RgfxRenderPipelineCreate)) {
-      // A render pipeline's fragment function, for --trace-draws.
       RgfxRenderPipelineCreate m;
       memcpy(&m, message, sizeof m);
       if (m.fragment_name_offset > size || m.fragment_name_len > size - m.fragment_name_offset) return;
+      if (g_trace_pipelines) {
+        if (m.vertex_name_offset > size || m.vertex_name_len > size - m.vertex_name_offset) return;
+        say("pipeline 0x%llx vertex %.*s fragment %.*s", (unsigned long long)obj_id,
+            (int)m.vertex_name_len, message + m.vertex_name_offset,
+            (int)m.fragment_name_len, message + m.fragment_name_offset);
+      }
+      if (!g_trace) return;
       std::lock_guard<std::mutex> hold(trace_lock_);
       if (names_.size() > 20000) names_.clear();
       names_[obj_id] = std::string(reinterpret_cast<const char*>(message) + m.fragment_name_offset, m.fragment_name_len);
@@ -3875,6 +3885,8 @@ int main(int argc, char** argv) {
       g_trace_draws = g_trace = g_verbose = true;
     } else if (!strcmp(argv[arg], "--trace-frames")) {
       g_trace_frames = true;
+    } else if (!strcmp(argv[arg], "--trace-pipelines")) {
+      g_trace_pipelines = true;
     } else if (!strcmp(argv[arg], "--env") && arg + 1 < argc) {
       // NAME=VALUE, set before the library is loaded: its own switches, for a boot's own run.
       char* pair = strdup(argv[++arg]);
@@ -3901,12 +3913,13 @@ int main(int argc, char** argv) {
   if (argc - arg != 1) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
-            "                [--trace-frames] [--no-frame-hint] [--driver DIR] [--adapt] SOCKET\n"
+            "                [--trace-frames] [--trace-pipelines] [--no-frame-hint] [--driver DIR] [--adapt] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"
+            "  --trace-pipelines  log pipeline object IDs and shader names at creation for device-loss reports\n"
             "  --trace-draws    --trace, and in each render pass the fragment function of every pipeline\n"
             "                   it sets, with the draws made with it, its scissors and its fragment\n"
             "                   textures; every texture with the low bits of its object\n"
