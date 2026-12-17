@@ -15,12 +15,12 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v20\n"
+const launchdPruneVersion = "p1-2-v24\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
 // Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
-// proactive / Duet schedulers, and non-essential system services (HomeKit, Siri/AI,
+// proactive / Duet schedulers, and non-essential system services (Siri/AI,
 // cellular/telephony, iCloud/Apple ID/Store/Wallet, Find My/Health, Screen Time/MDM,
 // Continuity/AirDrop, widgets/Spotlight) that no foreground iOS app depends on.
 //
@@ -33,8 +33,13 @@ var launchdDisabledLabels = []string{
 	// its MachServices, a synchronous request to com.apple.fairplayd.versioned waits for an
 	// answer that never comes; locationd makes one on a queue its listener waits on, and
 	// every client asking locationd (Settings' Date & Time, Shortcuts) hangs with it.
+	// lskdd (FairPlay Live Streaming Key Delivery Daemon, gated on device-supports-gf2) hits
+	// the same lack of SEP/FairPlay: it exits 92 in a 1s crash loop while launchd keeps
+	// com.apple.lskdd.xpc registered, stalling mediaplaybackd on HLS setup until CoreMedia's
+	// 100s XPC watchdog kills it.
 	"com.apple.fairplayd.H2",
 	"com.apple.fairplayd.A2",
+	"com.apple.lskdd",
 	"com.apple.watchdogd",
 	"com.apple.DumpPanic",
 	"com.apple.dt.remotepairingdeviced",
@@ -116,7 +121,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ap.adprivacyd",
 
 	// Background Duet / proactive / AI / Fitness+ schedulers that trigger boot storms.
-	"com.apple.biomed",
 	"com.apple.contextstored",
 	"com.apple.coreduetd",
 	"com.apple.suggestd",
@@ -133,8 +137,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.activityawardsd",
 	"com.apple.activitysharingd",
 
-	// HomeKit / Thread.
-	"com.apple.homed",
+	// Thread.
 	"com.apple.ThreadCommissionerService",
 
 	// Siri / Speech / AI / MicroLocation / AppIntents.
@@ -204,11 +207,9 @@ var launchdDisabledLabels = []string{
 	"com.apple.mediaanalysisd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
-	"com.apple.searchd",
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
 	"com.apple.corespotlightservice",
-	"com.apple.spotlight.IndexAgent",
 	"com.apple.siriappintentsd",
 	"com.apple.remoteappintentsd",
 	"com.apple.contacts.postersyncd",
@@ -307,7 +308,24 @@ var accountServiceLabels = []string{
 //	com.apple.dmd: ScreenTimeAgent opens a DMFConnection (CATXPCTransport) to com.apple.dmd
 //	and reconnects without a pause when that connection is invalidated: with dmd missing,
 //	ScreenTimeAgent and launchd together kept one processor busy for as long as iOS ran.
+//	com.apple.homed: Home needs the HomeKit service to finish loading its first screen.
+//	com.apple.rapportd: homed connects to com.apple.CompanionLink, which rapportd serves;
+//	with rapportd disabled, homed hammers that lookup in a retry storm and leaks Mach
+//	receive ports until the global port table is exhausted. Starts strictly on demand
+//	(pruneLaunchdCache strips LaunchEvents).
+//	com.apple.biomed, com.apple.searchd, com.apple.spotlight.IndexAgent: assetsd looks up
+//	biomed and com.apple.spotlight.IndexAgent. In this firmware com.apple.searchd actually
+//	serves MachServices["com.apple.spotlight.IndexAgent"], while
+//	com.apple.spotlight.IndexAgent only registers com.apple.spotlight.userfs; leaving
+//	searchd disabled makes assetsd repeatedly recreate leo.sqlite and spin
+//	SetStoreUpdateService, biomed, and dasd across multiple cores. Keep
+//	com.apple.spotlight.IndexAgent here as well so older roots clear it from
+//	disabled.plist. All start strictly on demand (pruneLaunchdCache strips LaunchEvents).
 var launchdReenabledLabels = append([]string{
+	"com.apple.biomed",
+	"com.apple.searchd",
+	"com.apple.spotlight.IndexAgent",
+	"com.apple.homed",
 	// airplayd needs rapportd's com.apple.PairingManager to obtain a
 	// system pairing identity before it can start the CarPlay transaction.
 	"com.apple.rapportd",
@@ -464,6 +482,10 @@ func pruneLaunchdCache(root string) error {
 		if _, err := plist.Unmarshal(raw, &doc); err != nil {
 			return fmt.Errorf("unmarshal launchd.plist: %w", err)
 		}
+		// Do not make an incomplete input the permanent source for later retries.
+		if _, ok := doc["LaunchDaemons"].(map[string]any); !ok {
+			return fmt.Errorf("launchd.plist has no LaunchDaemons dictionary")
+		}
 		if err := writeFileAtomic(origPath, raw); err != nil {
 			return fmt.Errorf("backup launchd.plist: %w", err)
 		}
@@ -509,6 +531,10 @@ var watchOwnLabels = map[string]bool{
 // and here the guest reads the host's counter, whose rate is the host's. locationd: a watch's
 // registry has no motion sensors to serve (registry.go), and it was never run there.
 var watchDisabledLabels = []string{
+	"com.apple.biomed",
+	"com.apple.searchd",
+	"com.apple.spotlight.IndexAgent",
+	"com.apple.homed",
 	"com.apple.rapportd",
 	"com.apple.accessoryd",
 	"com.apple.caraccessoryd",
@@ -719,10 +745,17 @@ func jobCmd(args []string) error {
 		if err := ensureMacDisplayOverride(*root); err != nil {
 			return err
 		}
+		// Like Wi-Fi on iOS: a damaged preferences file must not stop the boot.
+		if err := syncMacEthernet(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot set macOS's Ethernet address: %v\n", err)
+		}
 		if err := preferMacLoginJPEG(*root); err != nil {
 			return err
 		}
 		if err := refreshMacLoginHint(*root); err != nil {
+			return err
+		}
+		if err := refreshMacSetuidModes(*root); err != nil {
 			return err
 		}
 		return refreshMacDefaultWallpaper(*root)
@@ -761,5 +794,6 @@ func jobCmd(args []string) error {
 	}
 	// The app runs this before every boot.
 	clearSetAside(*root)
-	return nil
+	// Last: a failure here must not hold the other jobs back.
+	return quarantineBrokenPosters(*root)
 }

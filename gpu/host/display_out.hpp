@@ -30,6 +30,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <map>
@@ -60,6 +61,7 @@ class DisplayOut {
   ANativeWindow* window() const { return window_; }
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
+  int64_t display_period_ns() const { return display_period_ns_.load(std::memory_order_relaxed); }
 
   // Whether the app shows what is presented now.
   bool showing() {
@@ -67,10 +69,24 @@ class DisplayOut {
     return link_ >= 0 && showing_ && !retired_;
   }
 
-  // A second's count, for the log: frames sent, and since the start.
+  // A second's count, for the log: frames sent, and since the start. A present shows the
+  // layer again.
   void note_presented() {
     std::lock_guard<std::mutex> hold(lock_);
     ++presented_;
+    hidden_ = false;
+  }
+
+  // The layer hides until the next present: the screen is the panel link's (a picture the CPU
+  // made, which the device holds no texture of). A frame of an earlier present that comes after
+  // this is not sent: it would show the layer again.
+  void hide() {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (hidden_) return;
+    hidden_ = true;
+    if (link_ < 0 || !showing_) return;
+    DisplayPacket p = {kDisplayFrame, 0, 0, 0, 0};
+    if (send(link_, &p, sizeof p, MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof p)) shutdown(link_, SHUT_RDWR);
   }
 
  private:
@@ -236,7 +252,7 @@ class DisplayOut {
       fence = -1;
     }
     AHardwareBuffer* buffer = nullptr;
-    if (link_ < 0 || !showing_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
+    if (link_ < 0 || !showing_ || hidden_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
       AImage_deleteAsync(image, fence);
       ++dropped_;
       return;
@@ -381,6 +397,13 @@ class DisplayOut {
           // 重新取得显示层后从首帧开始计时，同一层的重复通知保留当前统计。
           if (showing && !showing_) reset_counts_locked(0);
           showing_ = showing;
+        } else if (p.magic == kDisplayRefresh) {
+          int64_t period_ns = 0;
+          if (display_parse_refresh_packet(&p, &period_ns) &&
+              display_period_ns_.exchange(period_ns, std::memory_order_relaxed) != period_ns) {
+            say_("the display: live refresh %.1f Hz (%lld ns)", 1e9 / static_cast<double>(period_ns),
+                 static_cast<long long>(period_ns));
+          }
         }
         if (fence >= 0) close(fence);
       }
@@ -394,6 +417,7 @@ class DisplayOut {
         link_ = -1;
         showing_ = false;
         release_fences_ = false;
+        display_period_ns_.store(0, std::memory_order_relaxed);
         sent_.clear();
         drop = take_fallback_buffers_locked(nullptr);
         // Keep unresolved images acquired while this producer still owns the queue.
@@ -430,6 +454,7 @@ class DisplayOut {
   std::string relay_;
   bool panvk_ = false;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
+  std::atomic<int64_t> display_period_ns_{0};  // live physical panel period from kDisplayRefresh (0: unset)
 
   std::mutex lock_;  // all below
   AImageReader* reader_ = nullptr;
@@ -439,6 +464,7 @@ class DisplayOut {
   bool showing_ = false;
   bool release_fences_ = false;
   bool retired_ = false;
+  bool hidden_ = false;  // the app's layer is hidden (hide), until the next present
   std::set<uint64_t> sent_;          // the buffers this link's app knows
   std::map<std::pair<AImageReader*, AHardwareBuffer*>, uint64_t> fallback_ids_;
   uint64_t next_fallback_id_ = 1;

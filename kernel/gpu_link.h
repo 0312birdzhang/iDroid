@@ -82,12 +82,35 @@ enum Op : uint32_t {
   // The surface in[0] is gone from every process: returns once no block names its pages, so
   // they may be another surface's. kIOReturnTimeout where one still does. Of no client.
   kSurfaceGone = 14,
+  // One wait, one present and one release, in order. in[0..2] as kPresent,
+  // in[3..5] as kEventWait and in[6..7] as kEventSignal. out[0] is SwapResult.
+  // An older host returns kIOReturnUnsupported before touching any event.
+  kSwap = 15,
   // Read the assembly surface in[0] between two values of the producer's
   // shared event in[1]: ready in[2], release in[3], timeout in[4] ms.
   // Success includes a download to the surface's CPU-visible pages. The
   // caller signals release only after its last read of those pages.
-  kScalerSurfaceLock = 15,
+  kScalerSurfaceLock = 16,
 };
+
+enum class SwapResult : uint64_t {
+  Separate,    // use the three individual requests
+  WaitFailed,  // only the wait was attempted
+  Panel,       // waited, host declined the picture
+  Held,        // host still needs the surface
+  Copied,      // caller must send the release
+  Released,    // host sent the release after copying
+};
+
+// The host may release a surface only once the window has its own copy.
+template <class Wait, class Present, class Signal>
+SwapResult run_swap(Wait wait, Present present, Signal signal) {
+  if (!wait()) return SwapResult::WaitFailed;
+  uint64_t copied = 0;
+  if (!present(&copied)) return SwapResult::Panel;
+  if (!copied) return SwapResult::Held;
+  return signal() ? SwapResult::Released : SwapResult::Copied;
+}
 
 struct Request {
   uint32_t magic;

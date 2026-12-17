@@ -9,12 +9,12 @@ import zipfile
 
 
 RELEASE_TAG = "beta"
-REVISION = "4bab87218827e9e350e56895a2470362c061c0e1"
+REVISION = "5f7b6140380247fb1b20c7821c82bd0a1b912c8a"
 RELEASE = f"https://github.com/tiann/iDroid/releases/download/{RELEASE_TAG}/iDroid-{RELEASE_TAG}.apk"
-RELEASE_SHA256 = "5d4d39bca9780f3231069c6fffa843451d55eb36e4fa37024b5b018e7c3ee164"
+RELEASE_SHA256 = "f7309eba0150d2e767f15a50492c3c9ee99e0174124e3624fbf89a6b7a1b87a4"
 UPSTREAM = {
-    "reims-vgpu": "abc5591f05303feed659d4236edfdef15c03aec7",
-    "metal2vulkan": "88dec0fc4b5921f9caf891d4cd4775571c7bed53",
+    "reims-vgpu": "35ae0d81e4ed4563c852cbee201f7913cca32817",
+    "metal2vulkan": "13d88d6e636b3b8052906604d8ec29a11eb212ec",
 }
 
 
