@@ -62,3 +62,6 @@ Runtime-reuse-clean-shadow-subresources-across-passe.patch
 Runtime-only-export-SYNC_FD-when-timeline-WAIT_ANY-b.patch
 Avoid-transient-allocations-for-in-place-colour-read.patch
 Runtime-reuse-stack-arrays-for-input-attachment-desc.patch
+A-pass-s-vertex-work-runs-beside-the-fragments-of-th.patch
+A-placed-texture-s-write-leaves-the-next-pass-s-vert.patch
+A-pass-moves-the-placed-textures-it-renders-into-in-.patch
