@@ -420,7 +420,7 @@ public final class SettingsActivity extends Activity {
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
                     prefs.getInt(PhoneDisplay.SCALE, 3));
             LinearLayout screen = group(getString(R.string.phone_display));
-            row(screen, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
+            row(screen, getString(R.string.phone_zoom), pointsLabel(display.points),
                     v -> chooseDisplay(prefs, display, true));
             row(screen, getString(R.string.phone_quality), qualityLabel(display),
                     v -> chooseDisplay(prefs, display, false));
@@ -928,6 +928,12 @@ public final class SettingsActivity extends Activity {
         }, "delete system files").start();
     }
 
+    /** A width in points, and whether at 3× it is this screen's resolution. */
+    private String pointsLabel(int points) {
+        return getString(Device.phoneDisplay(this, points, 3).nativeFit()
+                ? R.string.phone_points_native : R.string.phone_points, points);
+    }
+
     /** A backing scale and its pixels; at 2× iOS has no status-bar layout, so the clock is not shown. */
     private String qualityLabel(PhoneDisplay mode) {
         if (mode.quality == PhoneDisplay.AUTO) return getString(R.string.phone_quality_auto);
@@ -942,7 +948,7 @@ public final class SettingsActivity extends Activity {
         for (int i = 0; i < choices.length; i++) {
             int n = choices[i];
             if (n == (zoom ? current.points : current.quality)) checked = i;
-            labels[i] = zoom ? getString(R.string.phone_points, n)
+            labels[i] = zoom ? pointsLabel(n)
                     : qualityLabel(Device.phoneDisplay(this, current.points, n));
         }
         ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {
