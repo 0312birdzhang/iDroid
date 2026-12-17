@@ -164,8 +164,9 @@ func TestDNSJob(t *testing.T) {
 // and Find My services, v17 bookassetd, v18 the Wallet and Screen Time widgets' data
 // services, v19 dmd, v20 homed, v21 biomed and spotlight.IndexAgent, and v22 searchd
 // and rapportd. v23 kept lskdd. v24 still pruned weatherd's background events.
+// v25 disabled accessoryd.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -268,6 +269,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.financed", "com.apple.ScreenTimeAgent", "com.apple.dmd", "com.apple.homed",
 		"com.apple.rapportd",
 		"com.apple.biomed", "com.apple.searchd", "com.apple.spotlight.IndexAgent",
+		"com.apple.accessoryd",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	weather := map[string]any{
@@ -844,8 +846,8 @@ func TestWatchKeepsAccountServicesDisabled(t *testing.T) {
 	}
 }
 
-// locationd, back on for the phone's motion sensors, stays off on a watch, which has none.
-func TestLocationdIsThePhonesAlone(t *testing.T) {
+// A watch uses neither the phone's motion sensors nor its accessory transports.
+func TestPhoneLocationServices(t *testing.T) {
 	for _, watch := range []bool{false, true} {
 		db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
 		if err := disableDaemons(db, watch); err != nil {
@@ -859,8 +861,10 @@ func TestLocationdIsThePhonesAlone(t *testing.T) {
 		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
 			t.Fatal(err)
 		}
-		if _, off := disabled["com.apple.locationd"]; off != watch {
-			t.Errorf("watch %t: locationd disabled %t", watch, off)
+		for _, label := range []string{"com.apple.locationd", "com.apple.accessoryd"} {
+			if _, off := disabled[label]; off != watch {
+				t.Errorf("watch %t: %s disabled %t", watch, label, off)
+			}
 		}
 	}
 }

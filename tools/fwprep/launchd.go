@@ -15,7 +15,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v25\n"
+const launchdPruneVersion = "p1-2-v26\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -88,7 +88,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.facemetricsd",
 	"com.apple.nearbyd",
 	"com.apple.wirelessinsightsd",
-	"com.apple.accessoryd",
 	"com.apple.caraccessoryd",
 	"com.apple.dockaccessoryd",
 	"com.apple.nfcd",
@@ -324,7 +323,11 @@ var accountServiceLabels = []string{
 //	SetStoreUpdateService, biomed, and dasd across multiple cores. Keep
 //	com.apple.spotlight.IndexAgent here as well so older roots clear it from
 //	disabled.plist. All start strictly on demand (pruneLaunchdCache strips LaunchEvents).
+//	com.apple.accessoryd: CoreAccessories uses its transport server even for virtual
+//	connections, such as an iAP2 GPS receiver. Keep the Mach services on demand without
+//	starting any of the hardware transports at boot.
 var launchdReenabledLabels = append([]string{
+	"com.apple.accessoryd",
 	"com.apple.biomed",
 	"com.apple.searchd",
 	"com.apple.spotlight.IndexAgent",
@@ -528,6 +531,7 @@ var watchOwnLabels = map[string]bool{
 // and here the guest reads the host's counter, whose rate is the host's. locationd: a watch's
 // registry has no motion sensors to serve (registry.go), and it was never run there.
 var watchDisabledLabels = []string{
+	"com.apple.accessoryd",
 	"com.apple.biomed",
 	"com.apple.searchd",
 	"com.apple.spotlight.IndexAgent",
