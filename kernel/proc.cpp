@@ -73,10 +73,12 @@ pid_t fork_guest() {
   gpu::before_fork();
   iosurface::before_fork();
   vm::before_fork();
+  trap::open_before_fork();
   probes_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
   probes_after_fork();
+  trap::open_after_fork(child == 0);
   vm::after_fork();
   if (child == 0) {
     shm::reset_after_fork();
@@ -669,6 +671,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     ipc::set_task_comm(ipc::current_task(), base ? base + 1 : resolved);
   }
 
+  trap::end_open_exec();
   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   bsd_aio::reset();
   iosurface::reset();
@@ -1270,8 +1273,9 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   bool setexec = flags & 0x40;
   const bool want_setpgroup = (flags & 0x02) && !(flags & 0x400);
+  if (want_setpgroup && spawn_pgroup < 0) return trap::Sys::fail(d::EINVAL_);
+  if (setexec && !trap::begin_open_exec()) return trap::Sys::fail(d::EBUSY_);
   if (want_setpgroup) {
-    if (spawn_pgroup < 0) return trap::Sys::fail(d::EINVAL_);
     if (setexec) {
       // XNU ends the process when SETEXEC cannot set the group (tests/abi/spawn_group.c).
       // Check before changing credentials, ports or files, and never enter the new image.
@@ -1512,7 +1516,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
           if (path::resolve(gpth, !(oflag & (d::O_NOFOLLOW_ | d::O_SYMLINK_)), hp) == 0) {
             int lflags = d::open_flags_to_linux(oflag, hp);
             if (path::has_nofollow_prefix(gpth)) lflags |= O_NOFOLLOW;
-            int nfd = open(hp, lflags, mode);
+            int nfd = trap::spawn_open(hp, lflags, mode);
             if (nfd >= 0 && nfd != fd) {
               if (trap::replace_guest_slot(nfd, fd, 0) >= 0) {
                 if (setexec) kevent::fd_gone(fd);
@@ -1656,6 +1660,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   const char* gpath = reinterpret_cast<const char*>(a[0]);
   if (int e = path::resolve(gpath, true, hpath, canonical)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
+  if (!trap::begin_open_exec()) return trap::Sys::fail(d::EBUSY_);
   char** argv = copy_strings(a[1]);
   const char* added[18];
   const int nadded = guest_env(canonical, added);
