@@ -31,6 +31,7 @@ EXPECTED_HOST_ORDER = [
     "xattrtest",
     "pkgspawntest",
     "bundletest",
+    "audiolinktest",
     "torchtest",
     "wifitest",
     "fileporttest",
