@@ -3156,8 +3156,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5413, gp<void>(a[2])));
       if (req == 0x80087467u)  // TIOCSWINSZ
         return host(ioctl(fd, 0x5414, gp<void>(a[2])));
-      if (req == 0x20007454u)  // TIOCPTYGRANT
-        return Sys::ok();
+      if (req == 0x20007454u) {  // TIOCPTYGRANT: a pty's master alone has it, as it alone
+        unsigned int ptn = 0;      // answers Linux's TIOCGPTN.
+        if (ioctl(fd, 0x80045430u, &ptn) == 0) return Sys::ok();
+        // Of anything else that is open the host's refusal varies (an app's policy says
+        // EACCES, and EBADF of a descriptor opened with O_SYMLINK, which is O_PATH here):
+        // ENOTTY for all of it, and EBADF only for what is not open.
+        return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_);
+      }
       if (req == 0x20007452u) {  // TIOCPTYUNLK -> Linux TIOCSPTLCK(0)
         int unlock = 0;
         return host(ioctl(fd, 0x40045431u, &unlock));
@@ -3294,6 +3300,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           }
         }
       }
+      // A request nothing here answers is ENOTTY of an open descriptor only: one that is
+      // not open is EBADF whatever is asked of it, and is nothing missing.
+      if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
       ILOG(kMissing, "ioctl %#llx", (unsigned long long)a[1]);
       return Sys::fail(d::ENOTTY_);
     }
