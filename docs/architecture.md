@@ -571,10 +571,16 @@ the app's network access:
   libc lookup can be the first request. If the private UDP listener fails to start,
   the daemon retries it every 10 seconds while continuing to serve DNS-SD over XPC.
 - Once that socket is listening, the daemon publishes `en0`'s IPv4 and DNS service keys
-  in configd's store. Its entitlement allows writes to those two keys. With a gateway,
-  configd can select the primary service. On a direct route, the daemon publishes a
-  supplemental resolver matching the root domain. It checks the link and both keys every
-  10 seconds, including after a configd restart.
+  in configd's store. On iOS it also publishes the real en0 service's enabled proxy
+  settings from `preferences.plist` to `State:/Network/Global/Proxies` for CFNetwork.
+  When the user clears the proxy, `fwprep` mirrors the disabled dictionary to the
+  synthetic service and `idroid-dns` removes the global key. A failed read or invalid
+  service order leaves the previous value in place. The daemon's entitlement allows
+  writes to all three keys. With a gateway, configd can select the primary service. On a
+  direct route, the daemon publishes a supplemental resolver matching the root domain. It
+  checks the link, IPv4, DNS and proxy keys every 10 seconds, including after a configd
+  restart. Proxy publication is independent of IPv4/DNS publication. The macOS daemon
+  leaves proxy management to macOS.
 - Listening sockets accept connections from the device itself only (loopback), so firmware
   services that bind every interface (`lockdownd`, remote pairing) are not exposed on the
   Android device's network.
