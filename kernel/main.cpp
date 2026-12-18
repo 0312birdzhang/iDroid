@@ -19,6 +19,7 @@
 #include "battery.h"
 #include "cpu_topo.h"
 #include "darwin.h"
+#include "device_id.h"
 #include "diskimage.h"
 #include "fileport.h"
 #include "sensors.h"
@@ -255,6 +256,10 @@ int main(int argc, char** argv) {
   if (!aks::init_master_key(path::root(), scratch)) {
     logf("ikernel: cannot initialize AppleKeyStore master key beside %s (errno %d)", path::root(), errno);
   }
+  // Load or generate the installation's persistent device identity once before the first fork
+  // so IOKit, gethostuuid(), and network interfaces all agree.
+  device_id::init();
+  if (!scratch) device_id::sync_mobilegestalt_cache(root);
   {
     // The volume link's socket, beside the root (the app's files directory): a filesystem
     // socket there is this app's alone, its directory being 0700.
