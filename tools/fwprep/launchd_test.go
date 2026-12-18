@@ -2108,6 +2108,125 @@ func TestRefreshMacLaunchdRestoresChronodFromOrig(t *testing.T) {
 	}
 }
 
+// TestRefreshMacLaunchdRestoresMenuBarAgent verifies that an existing root switches from
+// the old menu bar fallback (MenuBarQFA off and MenuBarAgent pruned) to the macOS 27
+// MenuBarAgent job and feature flag.  Without this, ControlCenter's lookup for
+// com.apple.MenuBarAgent.systemservices fails, third-party AppKit status-item scenes never
+// appear, and the right-side status items are only partially clickable.
+func TestRefreshMacLaunchdRestoresMenuBarAgent(t *testing.T) {
+	if !macCoreAgents["com.apple.MenuBarAgent"] {
+		t.Fatal("com.apple.MenuBarAgent must be a core macOS agent")
+	}
+	if macDisabledAgents["com.apple.MenuBarAgent"] {
+		t.Fatal("com.apple.MenuBarAgent must not be disabled")
+	}
+
+	root := t.TempDir()
+	for _, rel := range []string{
+		"System/Library/xpc",
+		"System/Library/LaunchAgents",
+		"System/Library/LaunchAgents.orig",
+		"System/Library/LaunchDaemons",
+		"Library/Preferences/FeatureFlags/Domain",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const program = "System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent"
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(program)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, program), []byte("MenuBarAgent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	job := map[string]any{
+		"Label":     "com.apple.MenuBarAgent",
+		"Program":   "/" + program,
+		"RunAtLoad": true,
+		"KeepAlive": true,
+		"Disabled": map[string]any{
+			"#IfFeatureFlagDisabled": "MenuBar/MenuBarQFA",
+			"#Then":                  true,
+		},
+		"MachServices": map[string]any{"com.apple.MenuBarAgent.systemservices": true},
+	}
+	rawJob, err := plist.Marshal(job, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "/System/Library/LaunchAgents/com.apple.MenuBarAgent.plist"
+	if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchAgents.orig/com.apple.MenuBarAgent.plist"),
+		rawJob, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	origCache := map[string]any{
+		"LaunchDaemons": map[string]any{key: job},
+	}
+	if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist.orig"), origCache); err != nil {
+		t.Fatal(err)
+	}
+	// The old rules pruned MenuBarAgent and kept the feature flag off.
+	if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist"),
+		map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned"),
+		[]byte("mac-10\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeXMLPlist(filepath.Join(root, "Library/Preferences/FeatureFlags/Domain/MenuBar.plist"),
+		map[string]any{"MenuBarQFA": map[string]any{"Enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refreshMacLaunchd(root); err != nil {
+		t.Fatalf("refreshMacLaunchd: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned")); err != nil ||
+		string(b) != macLaunchdPruneVersion {
+		t.Fatalf("stamp = %q (%v), want %q", b, err, macLaunchdPruneVersion)
+	}
+	active, err := os.ReadFile(filepath.Join(root, "System/Library/LaunchAgents/com.apple.MenuBarAgent.plist"))
+	if err != nil {
+		t.Fatalf("MenuBarAgent LaunchAgent not restored: %v", err)
+	}
+	if !bytes.Equal(active, rawJob) {
+		t.Fatal("MenuBarAgent LaunchAgent lost its original definition")
+	}
+	rawCache, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/launchd.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(rawCache, &doc); err != nil {
+		t.Fatal(err)
+	}
+	lds, _ := doc["LaunchDaemons"].(map[string]any)
+	restored, _ := lds[key].(map[string]any)
+	if restored == nil {
+		t.Fatal("MenuBarAgent job was not restored to launchd.plist")
+	}
+	if services, _ := restored["MachServices"].(map[string]any); services == nil {
+		t.Fatal("MenuBarAgent lost its MachServices")
+	}
+
+	rawFlags, err := os.ReadFile(filepath.Join(root, "Library/Preferences/FeatureFlags/Domain/MenuBar.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flags map[string]any
+	if _, err := plist.Unmarshal(rawFlags, &flags); err != nil {
+		t.Fatal(err)
+	}
+	qfa, _ := flags["MenuBarQFA"].(map[string]any)
+	enabled, _ := qfa["Enabled"].(bool)
+	if !enabled {
+		t.Fatal("MenuBarQFA was not enabled for the restored MenuBarAgent")
+	}
+}
+
 // System Settings' Apple Intelligence pane waits for XPC replies from daemons the prune
 // would otherwise cut out of the cache: they stay on demand, everything else stays pruned.
 func TestMacSettingsServicesStayOnDemand(t *testing.T) {
