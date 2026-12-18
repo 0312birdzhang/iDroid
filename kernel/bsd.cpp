@@ -3085,9 +3085,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_access: case B_faccessat: {
       char hp[path::kMax];
-      int e = n == B_access ? path::resolve(gstr(a[0]), true, hp)
-                            : at_path(static_cast<int64_t>(a[0]), a[1], true, hp);
+      // faccessat's flags: AT_EACCESS, and AT_SYMLINK_NOFOLLOW, which asks about a
+      // link itself and not what it names (a link that names nothing is there). XNU takes
+      // AT_SYMLINK_NOFOLLOW_ANY (0x800), AT_RESOLVE_BENEATH (0x2000) and AT_UNIQUE (0x8000)
+      // as well; any other bit is EINVAL before the path is looked at.
+      const uint32_t aflags = n == B_faccessat ? static_cast<uint32_t>(a[3]) : 0;
+      if (aflags & ~(d::AT_EACCESS_ | d::AT_SYMLINK_NOFOLLOW_ | 0x800u | 0x2000u | 0x8000u)) return Sys::fail(d::EINVAL_);
+      // A name that ends in a slash asks for the directory it names: a last link is
+      // followed whatever the flags say, and what is found has to be a directory. The
+      // resolver drops the slash, so it is looked for here.
+      const char* asked = gstr(n == B_access ? a[0] : a[1]);
+      if (!asked) return Sys::fail(d::EFAULT_);  // as the resolvers answer no name at all
+      const size_t asked_len = strlen(asked);
+      const bool as_dir = asked_len > 1 && asked[asked_len - 1] == '/';
+      const bool link_itself = (aflags & d::AT_SYMLINK_NOFOLLOW_) && !as_dir;
+      int e = n == B_access ? path::resolve(asked, true, hp)
+                            : at_path(static_cast<int64_t>(a[0]), a[1], !link_itself, hp);
       if (e) return Sys::fail(e);
+      struct stat lst;
+      if (as_dir && stat(hp, &lst) == 0 && !S_ISDIR(lst.st_mode)) return Sys::fail(d::ENOTDIR_);
       bool raw;
       uint32_t rdev;
       if (disk_node(hp, &raw, &rdev, nullptr)) return Sys::ok();
@@ -3098,6 +3114,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if ((amode & W_OK) && d::is_read_only_host_path(hp)) return Sys::fail(d::EROFS_);
       if (sandbox::host_path_denied(hp, (amode & W_OK) != 0)) return Sys::fail(d::EPERM_);
       const bool use_eff = n == B_faccessat && (a[3] & d::AT_EACCESS_);
+      // The link itself was asked about: it is there, and a link's own mode refuses nobody.
+      if (link_itself && lstat(hp, &lst) == 0 && S_ISLNK(lst.st_mode)) return Sys::ok();
       int r = access_guest(hp, amode, use_eff);
       return r ? Sys::fail(r) : Sys::ok();
     }
