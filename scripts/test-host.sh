@@ -99,6 +99,7 @@ HOST_TESTS="
   clipboardrestoretest
   coalitionpolicytest
   systemeventtest
+  mmaptailtest
   workqueue_pending
   sandboxtest
 "
@@ -241,6 +242,7 @@ if [ -x "$CXX" ]; then
   link_test clipboardrestoretest tests/host/clipboardrestoretest.cpp
   link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test systemeventtest tests/host/systemeventtest.cpp
+  link_test mmaptailtest tests/host/mmaptailtest.cpp
   link_test workqueue_pending tests/host/workqueue_pending.cpp
   link_test sandboxtest    tests/host/sandboxtest.cpp
   wait_pool
@@ -496,6 +498,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/systemeventtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/systemeventtest.cpp -o build/host/systemeventtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/mmaptailtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/mmaptailtest.cpp -o build/host/mmaptailtest
 fi
 # Portable pending-order regression; no firmware or full kernel needed.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqueue_pending ]; then
