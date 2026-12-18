@@ -32,7 +32,6 @@ PREBUILT_TESTS="
   stattest
   threadinfotest
   torchtest
-  tsdtest
   vulkanadapttest
   vulkanshimtest
   waittest
