@@ -599,6 +599,13 @@ original stores before the next load. The initial zero clear, subpass ordering
 and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, queries, additional planes, stand-in or copy-out resolves,
 `StoreAndMultisampleResolve` and layered rendering keep their stores. Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
 
+When the decoder can bound every draw by the union of its scissors, both
+dynamic rendering and render pass objects can clip a scratch colour clear to
+that area. This requires a final discard of the scratch colours, a load for
+every retained colour, one sample, and no resolve, depth or stencil attachment.
+The area expands to tile boundaries. A visible clear, late store change or
+interruption keeps full coverage of the clear.
+
 For ARM Mali drivers that report `VK_EXT_robustness2::nullDescriptor` (tested on
 Mali-G715 `v1.r54p3` / Pixel 9a and Mali-G2 Ultra NX `v1.r56p0` / MT6995),
 `gpu/patches/metal2vulkan` makes five optional features per-device instead of part of the
@@ -679,8 +686,15 @@ was itself such a split draw: the in-pass barrier orders it as it orders the
 split's own instances and triangles. On an Adreno 750 this removed 40 to 50% of
 the restarts Core Animation's material layers cause; the `reims-vgpu: passes over`
 line in the GPU host's log counts them.
-An eligible draw with nothing to split, such as a strip of one instance, restarts
-only after an ordinary draw in the same rendering instance: on the Adreno 750 the
+
+After the first split, a 4 × 8 grid tracks the union of the scissors of
+intervening ordinary colour draws. A later split can skip the restart when
+it shares no grid cell with those draws. Their cells stay marked across
+disjoint splits. A possible overlap or an untracked draw requires a restart.
+Each piece still has its original in-pass barrier.
+
+An eligible fetch recorded whole, such as a single triangle, still restarts
+after an ordinary draw, even across a disjoint split. On the Adreno 750 the
 in-pass barrier alone does not always show it what that draw wrote.
 Draws with visibility results are excluded from both splitting and this restart
 workaround. A non-indexed draw whose vertex shader reads draw bases stays whole,
