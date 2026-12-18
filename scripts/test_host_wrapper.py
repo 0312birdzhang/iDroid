@@ -48,6 +48,7 @@ EXPECTED_HOST_ORDER = [
     "knownfiletest",
     "sysctltest",
     "framehinttest",
+    "gpulocktest",
     "frametracetest",
     "peerwatchtest",
     "keventidletest",
