@@ -880,7 +880,7 @@ func ownJobs(root string, lds map[string]any) bool {
 	return changed
 }
 
-func jobCmd(args []string) error {
+func jobCmd(args []string) (result error) {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
@@ -957,6 +957,11 @@ func jobCmd(args []string) error {
 	jobErr := disableDaemonsBut(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), restored)
 	if jobErr == nil {
 		jobErr = pruneLaunchdCache(*root)
+	}
+	if errors.Is(stageErr, errLaunchIndex) {
+		indexErr := stageErr
+		defer func() { result = errors.Join(indexErr, result) }()
+		stageErr = nil // Keep current independent package and daemon maintenance.
 	}
 	if stageErr != nil || jobErr != nil || packagesErr != nil {
 		return errors.Join(packagesErr, stageErr, jobErr)
