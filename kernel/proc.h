@@ -60,7 +60,8 @@ int resolve_spawn_path(const char* gpath, uint64_t fa, uint64_t fa_size,
 // Replaces this process's guest image with `path` and enters it (dyld). The strings are
 // copied before the old image goes. Used by the first process, posix_spawn's child and
 // execve.
-[[noreturn]] void exec_image(const char* path, const char* const* argv, const char* const* envp);
+[[noreturn]] void exec_image(const char* path, const char* invoked_path, const char* const* argv,
+                             const char* const* envp);
 
 // The guest process is ending (exit or a fatal signal): release its kernel objects.
 void on_exit(int status);
