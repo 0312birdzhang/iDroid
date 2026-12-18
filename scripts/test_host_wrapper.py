@@ -80,6 +80,7 @@ EXPECTED_HOST_ORDER = [
     "coalitionpolicytest",
     "systemeventtest",
     "workqueue_pending",
+    "sandboxtest",
     "workqtest",
     "locktest",
 ]
