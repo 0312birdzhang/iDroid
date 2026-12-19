@@ -146,35 +146,37 @@ def listen(path, seconds):
         sys.exit("not the audio link")
     frame = channels * bits // 8
     total = int(seconds * rate) * frame
-    start = time.time()
-    s.settimeout(0.1)
+    start = time.monotonic()
+    deadline = start + seconds
     out = bytearray()
     pending = b""
     heard = 0
     last = None  # when samples last arrived
     while len(out) < total:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        s.settimeout(remaining)
         try:
             chunk = s.recv(1 << 16)
-            if not chunk:
-                break
         except socket.timeout:
-            chunk = b""
-        elapsed = time.time() - start
-        if chunk:
-            # Sound after a pause starts where the clock says; sound that goes on follows
-            # what came before it, however unevenly it arrives.
-            if last is None or elapsed - last > 0.3:
-                gap = min(total, int(elapsed * rate) * frame) - len(out)
-                if gap > 0:
-                    out += bytes(gap)
-            last = elapsed
-            pending += chunk
-            whole = min(len(pending) - len(pending) % frame, total - len(out))
-            out += pending[:whole]
-            heard += whole
-            pending = pending[whole:]
-        if elapsed >= seconds:
             break
+        now = time.monotonic()
+        if not chunk or now >= deadline:
+            break
+        elapsed = now - start
+        # Sound after a pause starts where the clock says; sound that goes on follows
+        # what came before it, however unevenly it arrives.
+        if last is None or elapsed - last > 0.3:
+            gap = min(total, int(elapsed * rate) * frame) - len(out)
+            if gap > 0:
+                out += bytes(gap)
+        last = elapsed
+        pending += chunk
+        whole = min(len(pending) - len(pending) % frame, total - len(out))
+        out += pending[:whole]
+        heard += whole
+        pending = pending[whole:]
     out += bytes(max(0, total - len(out)))
     if bits == 32:
         # IDAU32 is IEEE float. Keep listen's WAV output signed PCM16 for test-audio.sh.
