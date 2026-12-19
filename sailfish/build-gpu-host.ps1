@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $ndk = $env:ANDROID_NDK
 if (!$ndk) { $ndk = 'D:/android_sdk/ndk/28.2.13676358' }
 $clang = Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe'
-$r = 'work/src/reims-vgpu'
+$r = $env:IDROID_SAILFISH_GPU_HEADERS
+if (!$r) { $r = 'work/src/reims-vgpu' }
 Push-Location (Split-Path $PSScriptRoot)
 try {
     & $clang --target=aarch64-linux-android33 -std=c++17 -O2 -Wall -Wextra -Werror -Wno-unused-parameter `

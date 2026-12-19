@@ -57,6 +57,7 @@ extern int proc_pidinfo(int pid, int flavor, uint64_t arg, void* buffer, int buf
 extern int proc_listpids(uint32_t type, uint32_t typeinfo, void* buffer, int buffersize);
 
 #include "adhoc_sign.h"
+#include "clipboard_restore.h"
 #import "install_transaction.h"
 #import "install_registration.h"
 #import "jb_sync.h"
@@ -419,17 +420,62 @@ static NSString *clipboardContainer(LSApplicationWorkspace *ws, NSString *ident)
   return folder.length && [[NSUUID alloc] initWithUUIDString:folder] ? folder : nil;
 }
 
+static struct ClipboardRestoreState gClipboardRestore;
+
+static void *springBoardServices(void) {
+  static void *framework;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    framework = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+  });
+  return framework;
+}
+
+static NSString *frontmostApplication(void) {
+  void *sbs = springBoardServices();
+  if (!sbs) return nil;
+  CFStringRef (*copyFront)(void) = dlsym(sbs, "SBSCopyFrontmostApplicationDisplayIdentifier");
+  if (!copyFront) return nil;
+  CFStringRef ident = copyFront();
+  return ident ? CFBridgingRelease(ident) : nil;
+}
+
+static void suspendFrontmostApplication(void) {
+  void *sbs = springBoardServices();
+  if (!sbs) return;
+  void (*suspendFront)(void) = dlsym(sbs, "SBSSuspendFrontmostApplication");
+  if (suspendFront) suspendFront();
+}
+
 // Tell Android which container was actually opened, not just which apps have
 // left pipes behind. The marker carries no clipboard data.
 static void openClipboard(LSApplicationWorkspace *ws) {
   if (![ws respondsToSelector:@selector(openApplicationWithBundleID:)]) return;
+  NSString *previous = frontmostApplication();
   for (NSString *ident in @[@"dev.idroid.install", @"dev.idroid.clip"]) {
     NSString *folder = clipboardContainer(ws, ident);
     if (!folder.length || ![ws openApplicationWithBundleID:ident]) continue;
+    clipboard_restore_begin(&gClipboardRestore, previous.UTF8String, ident.UTF8String);
     NSString *selection = [NSString stringWithFormat:@"%@\n%@", ident, folder];
     [selection writeToFile:[kInbox stringByAppendingPathComponent:@".clipboard-client"]
                 atomically:YES encoding:NSUTF8StringEncoding error:nil];
     return;
+  }
+}
+
+// Return iOS to whichever app or Home Screen was visible before a clipboard
+// transfer brought iDroid Assistant forward, unless the user already left it.
+static void restoreClipboard(LSApplicationWorkspace *ws) {
+  NSString *current = frontmostApplication();
+  char target[sizeof gClipboardRestore.previous];
+  enum ClipboardRestoreAction action = clipboard_restore_finish(
+      &gClipboardRestore, current.UTF8String, target, sizeof target);
+  if (action == kClipboardRestoreApp) {
+    if (![ws respondsToSelector:@selector(openApplicationWithBundleID:)] ||
+        ![ws openApplicationWithBundleID:@(target)])
+      suspendFrontmostApplication();
+  } else if (action == kClipboardRestoreHome) {
+    suspendFrontmostApplication();
   }
 }
 
@@ -741,8 +787,53 @@ static void scan(void) {
   registerJBApps();
 }
 
+// The stock manager on 24B156 connects to bluetoothd asynchronously. Only
+// request OFF when Android cannot provide the radio. iOS owns the user's
+// choice to turn it on, and persists both settings itself.
+@interface IDroidBluetoothManager : NSObject
++ (instancetype)sharedInstance;
++ (void)setSharedInstanceQueue:(dispatch_queue_t)queue;
+- (BOOL)available;
+- (BOOL)powered;
+- (BOOL)setPowered:(BOOL)powered;
+@end
+
+static void turnOffWhenReady(IDroidBluetoothManager *manager, dispatch_queue_t queue, int tries) {
+  if ([manager available]) {
+    if ([manager powered]) [manager setPowered:NO];
+  } else if (tries > 0) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), queue, ^{
+      turnOffWhenReady(manager, queue, tries - 1);
+    });
+  }
+}
+
+static void turnOffGuestBluetooth(void) {
+  int supported = 0;
+  size_t size = sizeof supported;
+  if (sysctlbyname("kern.idroid.bluetooth", &supported, &size, NULL, 0) || !supported) return;
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.idroid.bluetooth", DISPATCH_QUEUE_SERIAL); });
+  dispatch_async(queue, ^{
+    static IDroidBluetoothManager *manager;
+    if (!manager) {
+      dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
+      Class cls = NSClassFromString(@"BluetoothManager");
+      if (![cls respondsToSelector:@selector(setSharedInstanceQueue:)] ||
+          ![cls respondsToSelector:@selector(sharedInstance)]) return;
+      [cls setSharedInstanceQueue:queue];
+      manager = [cls sharedInstance];
+    }
+    if ([manager respondsToSelector:@selector(available)] && [manager respondsToSelector:@selector(powered)] &&
+        [manager respondsToSelector:@selector(setPowered:)])
+      turnOffWhenReady(manager, queue, 15);
+  });
+}
+
 // Only fixed actions and Settings pages are accepted.
 static void runAction(char command) {
+  if (command == 'B') { turnOffGuestBluetooth(); return; }
   if (command == 'D') { checkNetwork(); return; }
   if (command == 'R' || command == 'r') {
     const char *what = command == 'R' ? "lock" : "unlock";
@@ -1634,12 +1725,16 @@ int main(int argc, char **argv) {
       if (fd < 0) sleep(10);
       else {
         ssize_t n = read(fd, buf, sizeof buf);
-        if (n < 0 && errno != EINTR) return 1;
-        if (n > 0 && memchr(buf, 'U', n)) @autoreleasepool {
-          if (!removeHelper(@"dev.idroid.install", @"Install.app"))
-            alert(@"iDroid", @"Could not uninstall the assistant.");
-        } else if (n > 0 && memchr(buf, 'C', n)) @autoreleasepool {
-          openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+        if (n < 0 && errno != EINTR) return 1;  // launchd starts it again
+        for (ssize_t i = 0; i < n; ++i) @autoreleasepool {
+          if (buf[i] == 'U') {
+            if (!removeHelper(@"dev.idroid.install", @"Install.app"))
+              alert(@"iDroid", @"Could not uninstall the assistant.");
+          } else if (buf[i] == 'C') {
+            openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+          } else if (buf[i] == 'c') {
+            restoreClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+          }
         }
       }
     }

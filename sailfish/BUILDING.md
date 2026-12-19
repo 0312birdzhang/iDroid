@@ -24,9 +24,9 @@ cd /mnt/d/code/iDroid
 export PATH=/home/pc/.cache/idroid-toolchain/go/bin:/usr/local/bin:/usr/bin:/bin
 go version # Go 1.26.0
 sh sailfish/build-ikernel.sh
-python3 sailfish/prepare-gpu.py --apk build/sailfish-gpu/iDroid-5f7b614.apk
+python3 sailfish/prepare-gpu.py --apk build/sailfish-gpu/iDroid-v0.11.0.apk
 LD64=ld64.lld-20 python3 scripts/build-location.py
-(cd tools/fwprep && go test ./...)
+(cd tools/fwprep && sh with-apfs.sh test ./...)
 CGO_CFLAGS=-I/home/pc/code/zlib-arm64/install/include \
 CGO_LDFLAGS=-L/home/pc/code/zlib-arm64/install/lib \
 ZLIB_LICENSE=/home/pc/code/zlib-arm64/zlib-1.3.1/LICENSE \
@@ -42,7 +42,7 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.9.0-1.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.11.0-1.aarch64.rpm
 rpm -qpi "$pkg"
 rpm -qpl "$pkg" | grep -E '/(idroid-installd|fwprep|ikernel|bin/harbour-guest-panel)$'
 sha256sum "$pkg"

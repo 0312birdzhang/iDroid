@@ -19,6 +19,7 @@ add_executable(ikernel
   kernel/avc.cpp
   kernel/log.cpp
   kernel/darwin.cpp
+  kernel/diskimage.cpp
   kernel/cred.cpp
   kernel/vm.cpp
   kernel/loader.cpp
@@ -26,13 +27,15 @@ add_executable(ikernel
   kernel/commpage.cpp
   kernel/counter.cpp
   kernel/path.cpp
+  kernel/device_id.cpp
+  kernel/rlimit.cpp
   kernel/identity.cpp
   kernel/signals.cpp
   kernel/isa_compat.cpp
   kernel/entry.S
   kernel/trap.cpp
   kernel/bsd.cpp
-  kernel/bluetooth.cpp
+  kernel/bluetooth_carplay.cpp
   kernel/bsd_aio.cpp
   kernel/bsd_lock.cpp
   kernel/bsd_fd.cpp
@@ -51,11 +54,14 @@ add_executable(ikernel
   kernel/scaler.cpp
   kernel/gpu.cpp
   kernel/shm.cpp
+  kernel/sandbox.cpp
   kernel/sem.cpp
   kernel/proc.cpp
   kernel/memobj.cpp
   kernel/iokit.cpp
   kernel/battery.cpp
+  kernel/bluetooth.cpp
+  kernel/bluetooth_audio.cpp
   kernel/sensors.cpp
   kernel/torch.cpp
   kernel/wifi.cpp

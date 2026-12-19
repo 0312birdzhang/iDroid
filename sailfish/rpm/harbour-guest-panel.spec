@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
-Version:    0.9.0
+Version:    0.11.0
 Release:    1
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
@@ -114,6 +114,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Sat Dec 19 2026 iOS Panel - 0.11.0-1
+- Merge upstream iDroid v0.11.0 (4dd8a9ad) and refresh GPU and guest components.
+
 * Thu Dec 17 2026 iOS Panel - 0.9.0-1
 - Merge upstream iDroid 2e6f972 (v0.9 and post-v0.9 fixes) and refresh GPU runtime and guest daemons from 5f7b614.
 
