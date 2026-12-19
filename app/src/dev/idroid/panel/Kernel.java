@@ -520,6 +520,7 @@ final class Kernel {
             switchTo(c, d);
         }
         File home = d.home(c), trash = trash(c);
+        GuestFiles.cancelAppCryptexBackfill(new File(home, "root"));
         trash.mkdirs();
         boolean moved = true;
         for (String name : new String[] {"root", "root.new", "firmware", "pending-shares", "mac-apps.new"}) {
