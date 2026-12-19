@@ -14,7 +14,7 @@
   tools/panel.py rec swipe ... save DIR 5  # every 5th frame presented during the actions
   tools/panel.py listen out.wav [seconds]  # the speaker (the audio link, port 27043), for 5 s
 
-IDROID_PANEL_PORT names another port than 27042 (a second system's panel link).
+IDROID_PANEL_PORT sets the panel port (default 27042). The audio link uses the next port.
 A system scripts/boot.sh started serves the link on TCP. The app's serves it on a private
 socket only, and on TCP too with `--panel-port 27042` in its files/ikernel.args.
 
@@ -135,12 +135,16 @@ def touch(s, phase, x, y, finger=0):
     s.sendall(struct.pack("<3I2f", TOUCH, finger, phase, x, y))
 
 
+def panel_port():
+    return int(os.environ.get("IDROID_PANEL_PORT", "27042"))
+
+
 def listen(path, seconds):
     """Writes what the speaker plays in the next `seconds` to a WAV file (silence where
     nothing plays, as the link sends samples only while there is sound)."""
     import wave
 
-    s = socket.create_connection(("127.0.0.1", 27043))
+    s = socket.create_connection(("127.0.0.1", panel_port() + 1))
     magic, rate, channels, bits = struct.unpack("<4I", recv_exact(s, 16))
     if magic != AUDIO or bits not in (16, 32):
         sys.exit("not the audio link")
@@ -201,7 +205,7 @@ def main(argv):
     if argv[:1] == ["listen"] and len(argv) >= 2:
         listen(argv[1], float(argv[2]) if len(argv) > 2 else 5)
         return
-    s = socket.create_connection(("127.0.0.1", int(os.environ.get("IDROID_PANEL_PORT", "27042"))))
+    s = socket.create_connection(("127.0.0.1", panel_port()))
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     frames = Frames(s)
     frames.start()
