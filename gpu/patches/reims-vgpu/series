@@ -56,3 +56,5 @@ Texture-descriptor-checks-name-the-texture-type-only.patch
 copied-cache-clean-chunks-in-CPU-base-when-Shared-re.patch
 bundle-fail-disabled-viewport-transforms-before-subm.patch
 test-distinguish-the-supported-viewport-transform-fr.patch
+bundle-store-y-inverted-colour-attachments-bottom-up.patch
+bundle-resolve-OpenGL-ES-s-multisampled-drawables-la.patch
