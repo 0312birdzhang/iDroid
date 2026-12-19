@@ -86,6 +86,8 @@ final class CameraLink implements Closeable {
     private volatile int retries, errors;
     private static final int LIMIT = 5;
     private final Runnable retry = this::recover;
+    private final TorchLink.CameraTorch torch = this::setTorch;
+    private boolean torchOn; // Camera handler only
     private final CameraManager.AvailabilityCallback availability = new CameraManager.AvailabilityCallback() {
         // Any camera: with no concurrent cameras, letting another one go frees ours too.
         @Override public void onCameraAvailable(String id) { recover(); }
@@ -520,6 +522,7 @@ final class CameraLink implements Closeable {
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        if (torchOn) builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
         builder.addTarget(target);
         return builder.build();
     }
@@ -573,6 +576,7 @@ final class CameraLink implements Closeable {
                           reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation
                           + (zoomRatio == null ? "" : " zoom " + zoomRatio));
                     configured.setRepeatingRequest(preview, null, handler);
+                    TorchLink.cameraStreaming(camera.getId(), torch);
                 } catch (CameraAccessException | IllegalStateException e) { lose(); }
                 catch (IOException e) { disconnect(client.socket); }
             }
@@ -679,6 +683,23 @@ final class CameraLink implements Closeable {
         } catch (CameraAccessException | IllegalStateException e) { lose(); }
     }
 
+    private void setTorch(boolean on) {
+        handler.post(() -> {
+            if (session == null) return;
+            if (torchOn != on) {
+                torchOn = on;
+                try {
+                    session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+                } catch (CameraAccessException | IllegalStateException e) {
+                    releaseCamera();  // or the reopening would undo a later request
+                    lose();
+                    return;
+                }
+            }
+            TorchLink.cameraTorchSet(torch, torchOn);
+        });
+    }
+
     /** Camera handler only. The camera is gone or was not to be had: ask again shortly, and
      *  whenever Android says it is free. */
     private void lose() {
@@ -699,6 +720,8 @@ final class CameraLink implements Closeable {
     private void releaseCamera() {
         generation++;
         activeClient = null;
+        torchOn = false;
+        TorchLink.cameraClosed(torch);
         if (session != null) { session.close(); session = null; }
         if (camera != null) { camera.close(); camera = null; }
         if (reader != null) { reader.close(); reader = null; }
