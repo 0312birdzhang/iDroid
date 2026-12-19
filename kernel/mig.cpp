@@ -1657,6 +1657,31 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.spec(sp);
       return 0;
     }
+    case gen::MIG_mach_port_peek: {
+      // (name, trailer_type, request_seqnop, trailer_infopCnt) -> request_seqnop, msg_sizep,
+      // msg_idp, trailer_infopCnt, trailer_infop[cnt]: what a receive would get, left queued.
+      // Chromium's WaitableEvent asks whether its port has a message this way.
+      if ((rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.data_size != 16) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      if (kind != Kobj::kTask) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      struct {
+        uint32_t seqno, size;
+        int32_t id;
+        uint32_t cnt;
+        uint8_t trailer[68];
+      } out{};
+      out.seqno = arg<uint32_t>(rq, 8);
+      out.cnt = std::min<uint32_t>(arg<uint32_t>(rq, 12), sizeof out.trailer);  // MIG's CountInOut
+      int kr = ipc::port_peek(static_cast<int>(rq.kobj_data), rq.kobj_pid, arg<uint32_t>(rq, 0),
+                              arg<uint32_t>(rq, 4), &out.seqno, &out.size, &out.id, out.trailer, &out.cnt);
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &out, 16 + ((out.cnt + 3) & ~3u));
+      return 0;
+    }
     case gen::MIG_mach_port_get_context_from_user: {
       // (name) -> context (this task's own ports: another task's names are other ports here)
       if (kind == Kobj::kTask && static_cast<int>(rq.kobj_data) != ipc::current_task()) {

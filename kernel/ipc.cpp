@@ -1705,6 +1705,21 @@ CopyoutMeta prepare_copyout_msg(Msg* m, uint32_t dest_id) {
   return meta;
 }
 
+// A message's mach_msg_max_trailer_t (format 0): its size field says `tsize`, then the
+// sequence number, the sender's security token (euid, egid) and audit token, and `context`.
+void fill_trailer(uint8_t tr[68], const Msg* m, uint32_t tsize, uint32_t seqno, uint64_t context) {
+  memset(tr, 0, 68);
+  memcpy(tr + 4, &tsize, 4);
+  memcpy(tr + 8, &seqno, 4);
+  int32_t euid = static_cast<int32_t>(m->sender_uid), egid = static_cast<int32_t>(m->sender_gid);
+  int32_t ruid = static_cast<int32_t>(m->sender_ruid), rgid = static_cast<int32_t>(m->sender_rgid);
+  int32_t asid = m->sender_asid ? m->sender_asid : 100000;
+  int32_t audit[8] = {m->sender_auid, euid, egid, ruid, rgid, m->sender_pid, asid, 1};
+  memcpy(tr + 12, audit + 1, 8);  // msgh_sender: the security token
+  memcpy(tr + 20, audit, 32);
+  memcpy(tr + 52, &context, 8);
+}
+
 // Phase 2 of copyout (outside g->lock): write header/descriptors/body/trailer into guest
 // buffer, map/copy OOL buffers, and free arena storage.
 void finish_copyout_msg(Msg* m, const CopyoutMeta& meta, uint8_t* out, uint64_t options) {
@@ -1759,16 +1774,9 @@ void finish_copyout_msg(Msg* m, const CopyoutMeta& meta, uint8_t* out, uint64_t 
     }
   }
   if (m->body_len) memcpy(p, m->body, m->body_len);
-  uint8_t tr[68] = {};
+  uint8_t tr[68];
   uint32_t tsize = trailer_size(options);
-  memcpy(tr + 4, &tsize, 4);
-  memcpy(tr + 8, &meta.seqno, 4);
-  int32_t euid = static_cast<int32_t>(m->sender_uid), egid = static_cast<int32_t>(m->sender_gid);
-  int32_t ruid = static_cast<int32_t>(m->sender_ruid), rgid = static_cast<int32_t>(m->sender_rgid);
-  int32_t asid = m->sender_asid ? m->sender_asid : 100000;
-  int32_t audit[8] = {m->sender_auid, euid, egid, ruid, rgid, m->sender_pid, asid, 1};
-  memcpy(tr + 20, audit, 32);
-  memcpy(tr + 52, &meta.context, 8);
+  fill_trailer(tr, m, tsize, meta.seqno, meta.context);
   memcpy(out + meta.size, tr, tsize);
   if (log_on(Log::kTrap)) {
     char hex[3 * 96 + 1] = {};
@@ -3783,6 +3791,46 @@ int port_set_attributes(uint32_t name, int32_t flavor, const int32_t* info, uint
     p.qlimit = ql;
     if (ql > prev && p.count < ql) on_queue_space(e->port);
   }
+  return 0;
+}
+
+// XNU osfmk/ipc/mach_port.c mach_port_peek and ipc_mqueue_peek_locked: the message at
+// `*seqno` in the queue of `name`'s receive right (0: the head), without taking it. Its size
+// is the kernel's: the user's with the header's 8 more bytes and each port descriptor's 4.
+// The trailer is the one the message was queued with (trailer size 8, no context), with the
+// sequence number; only up to the audit trailer, and only into a buffer that holds it.
+int port_peek(int task, int32_t expected_pid, uint32_t name, uint32_t trailer_type, uint32_t* seqno,
+              uint32_t* size, int32_t* id, uint8_t trailer[68], uint32_t* trailer_bytes) {
+  IpcHold h;
+  // The task the request was sent to, not another that took its slot since (expected_pid -1:
+  // any).
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used ||
+      (expected_pid >= 0 && !task_matches(task, expected_pid)))
+    return 16;  // KERN_INVALID_TASK
+  if (!name || name == kDead) return 17;  // KERN_INVALID_RIGHT
+  const uint32_t elements = (trailer_type >> 24) & 0xF;
+  if (elements > 3 /*MACH_RCV_TRAILER_AUDIT*/ || trailer_size(trailer_type) > *trailer_bytes)
+    return 18;  // KERN_INVALID_VALUE
+  *trailer_bytes = trailer_size(trailer_type);
+  Entry* e = entry_in(task, name);
+  // XNU looks the name up to its object first: a dead name has none (KERN_INVALID_NAME).
+  if (!e || (!e->pset && (e->dead_urefs || !port_alive(e->port, e->port_gen)))) return 15;
+  if (!e->recv) return 17;  // KERN_INVALID_RIGHT
+  const Port& p = g->ports[e->port];
+  uint32_t want = *seqno, skip = 0;
+  if (want == 0) want = p.seqno;
+  else if (want - p.seqno < p.count) skip = want - p.seqno;  // unsigned: below p.seqno wraps past count
+  else return 5;  // KERN_FAILURE
+  const Msg* m = p.head;
+  while (m && skip--) m = m->next;
+  if (!m) return 5;  // KERN_FAILURE: nothing queued there
+  uint32_t ksize = msg_size(m) + 8;
+  if (m->bits & 0x80000000u)
+    for (uint32_t i = 0; i < m->ndesc; ++i) ksize += 16 - desc_size(m->descs[i].type);
+  *seqno = want;
+  *size = ksize;
+  *id = static_cast<int32_t>(m->id);
+  fill_trailer(trailer, m, 8 /*MACH_MSG_TRAILER_MINIMUM_SIZE*/, want, 0);
   return 0;
 }
 
