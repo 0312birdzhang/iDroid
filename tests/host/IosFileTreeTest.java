@@ -54,7 +54,7 @@ public final class IosFileTreeTest {
         check(dstDir.isDirectory() || dstDir.mkdirs(), "create dst " + dstDir);
         for (File child : IosFileTree.listChildren(srcBase, rel, docId)) {
             String childRel = rel.isEmpty() ? child.getName() : rel + "/" + child.getName();
-            String childId = docId.endsWith(":") ? docId + child.getName() : docId + "/" + child.getName();
+            String childId = IosFileTree.isRootId(docId) ? docId + child.getName() : docId + "/" + child.getName();
             File dstChild = new File(dstDir, child.getName());
             if (child.isDirectory()) {
                 copyViaListing(srcBase, childRel, childId, dstChild);
@@ -352,6 +352,9 @@ public final class IosFileTreeTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check(IosFileTree.isRootId("phone.files:"), "empty path is the root");
+        check(!IosFileTree.isRootId("phone.files:notes:"), "colon in a file name");
+        check(!IosFileTree.isRootId("phone.files:docs/sub:"), "colon in a nested directory name");
         Path tmp = Files.createTempDirectory("ios-file-tree-test");
         try {
             Path root = tmp.resolve("storage");

@@ -111,6 +111,11 @@ final class IosFileTree {
 
     private IosFileTree() { }
 
+    static boolean isRootId(String id) {
+        int colon = id.indexOf(':');
+        return colon > 0 && colon == id.length() - 1;
+    }
+
     static boolean isHiddenBookkeeping(String name, boolean atRoot) {
         return atRoot && ROOT_BOOKKEEPING.contains(name);
     }
