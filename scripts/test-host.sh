@@ -123,6 +123,7 @@ HOST_TESTS="
   sandboxtest
   keventactivetest
   fseventsidtest
+  vmfixedclaimtest
 "
 
 have_prebuilt_tests() {
@@ -266,6 +267,7 @@ if [ -x "$CXX" ]; then
   link_test aiotest        tests/host/aiotest.cpp "$OBJ/bsd_aio.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test shareabletest  tests/host/shareabletest.cpp "$OBJ/vm.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test vmforktest     tests/host/vmforktest.cpp "$OBJ/vm.o" "$OBJ/shm.o" "$OBJ/counter.o"
+  link_test vmfixedclaimtest tests/host/vmfixedclaimtest.cpp "$OBJ/vm.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test threadinfotest tests/host/threadinfotest.cpp "$OBJ/mig.o" "$OBJ/signals.o"
   link_test shmtest        tests/host/shmtest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
   link_test inocachetest   -Wl,--wrap=setxattr -Wl,--wrap=getxattr tests/host/inocachetest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o"
@@ -522,6 +524,11 @@ if [ "$TARGET" = local ] && [ ! -x build/host/vmforktest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/host/vmforktest.cpp kernel/vm.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/vmforktest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/vmfixedclaimtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/vmfixedclaimtest.cpp kernel/vm.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/vmfixedclaimtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/shmtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
