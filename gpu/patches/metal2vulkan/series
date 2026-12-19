@@ -104,3 +104,4 @@ View-one-layer-of-a-1D-texture-array-as-a-1D-texture.patch
 16-bit-storage-buffer-access-leaves-the-floor-Adreno.patch
 validation-refresh-runtime-floor-records.patch
 runtime-keep-earlier-image-releases-ahead-of-later-w.patch
+Runtime-keep-linear-attachment-backing-within-its-ro.patch
