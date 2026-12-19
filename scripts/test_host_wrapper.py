@@ -100,6 +100,7 @@ EXPECTED_HOST_ORDER = [
     "workqueue_pending",
     "sandboxtest",
     "keventactivetest",
+    "fseventsidtest",
     "workqtest",
     "locktest",
 ]

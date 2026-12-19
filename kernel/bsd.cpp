@@ -48,6 +48,7 @@
 #include "commpage.h"
 #include "cpu_topo.h"
 #include "diskimage.h"
+#include "fsevents.h"
 #include "fileport.h"
 #include "gpu.h"
 #include "iosurface.h"
@@ -1291,6 +1292,7 @@ Sys duplicated(int from, int to, bool clofork = false) {
   if (to >= 0) {
     kevent::fd_duplicated(from, to);
     necp_duplicated(from, to, clofork);
+    fsevents::fd_duplicated(from, to);
     dev_synth_duplicated(from, to);
   }
   return host(to);
@@ -2884,6 +2886,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (fd >= 0) {
         if (int err = kevent::fd_closed(fd)) return Sys::fail(err);
         net_fd_closed(fd);
+        fsevents::forget(fd);  // the number can be another file's again
         dev_synth_drop(fd);
       }
       int lo = fd >= 0 ? net_lo_closing(fd) : -1;
@@ -3257,6 +3260,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (g_fsevents_n < 8) g_fsevents_wr[g_fsevents_n++] = pfd[1];
           int32_t rfd = pfd[0];
           memcpy(gp<uint8_t>(out_fd_ptr), &rfd, 4);
+          fsevents::note(rfd);  // the descriptor the guest reads events from is a watcher
+          return Sys::ok();
+        }
+        case fsevents::kGetCurrentId: {  // FSEVENTS_GET_CURRENT_ID: the id of the descriptor's last event
+          // Only the descriptors FSEVENTS_CLONE handed out are watchers, so every other
+          // descriptor keeps the ENOTTY it had before.
+          if (int e = fsevents::current_id(static_cast<int>(a[0]), a[2], copy_out)) return Sys::fail(e);
           return Sys::ok();
         }
         case 0x8004667eu: {  // FIONBIO
