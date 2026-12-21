@@ -35,12 +35,20 @@ namespace idroid {
 uint32_t g_log_mask = 0;
 char g_exe_path[1024] = "threadinfotest";
 
+static int g_get_state_logs = 0;
+static char g_last_get_state_log[128] = {};
+
 void logf(const char* fmt, ...) {
+  char buf[256];
   va_list ap;
   va_start(ap, fmt);
-  vfprintf(stderr, fmt, ap);
+  vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
-  fputc('\n', stderr);
+  if (strncmp(buf, "ikernel: thread_get_state:", 26) == 0) {
+    ++g_get_state_logs;
+    snprintf(g_last_get_state_log, sizeof g_last_get_state_log, "%s", buf);
+  }
+  fprintf(stderr, "%s\n", buf);
 }
 
 [[noreturn]] void fatal(const char* fmt, ...) {
@@ -1334,6 +1342,55 @@ int main() {
     check(thread_get_state_port(kSelfPort, 7, exc, &exc_cnt) == 0 && exc_cnt == 4 &&
               exc[0] == 0 && exc[1] == 0 && exc[2] == 0 && exc[3] == 0,
           "ARM_EXCEPTION_STATE64 answers 4 zero words");
+
+    // Repeated unsupported or short-buffer thread_get_state calls log once per (flavor, count).
+    uint32_t dbg[132] = {};
+    const int before = g_get_state_logs;
+    uint32_t cnt = 130;
+    const int r1 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    cnt = 130;
+    const int r2 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    check(r1 == 4 && r2 == 4 && g_get_state_logs == before + 1 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 15 count 130") == 0,
+          "repeated thread_get_state (15, 130) logs once");
+    cnt = 131;
+    const int r3 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    cnt = 131;
+    const int r4 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    check(r3 == 4 && r4 == 4 && g_get_state_logs == before + 2 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 15 count 131") == 0,
+          "adjacent thread_get_state (15, 131) logs separately and once");
+    cnt = 0;
+    const int r5 = thread_get_state_port(kSelfPort, 0, dbg, &cnt);
+    cnt = 0;
+    const int r6 = thread_get_state_port(kSelfPort, 0, dbg, &cnt);
+    check(r5 == 4 && r6 == 4 && g_get_state_logs == before + 3 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 0 count 0") == 0,
+          "thread_get_state (0, 0) logs once without colliding with empty slots");
+    cnt = 1;
+    const int r7 = thread_get_state_port(kSelfPort, 6, dbg, &cnt);
+    cnt = 1;
+    const int r8 = thread_get_state_port(kSelfPort, 6, dbg, &cnt);
+    check(r7 == 4 && r8 == 4 && g_get_state_logs == before + 4 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 6 count 1") == 0,
+          "short-buffer thread_get_state (6, 1) logs once");
+
+    // Forked children reset deduplication state and log their own first occurrence.
+    guest_signals_on_fork(nullptr);
+    cnt = 130;
+    const int f1 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    cnt = 130;
+    const int f2 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    check(f1 == 4 && f2 == 4 && g_get_state_logs == before + 5 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 15 count 130") == 0,
+          "fork reset allows thread_get_state (15, 130) to log once again");
+    cnt = 0;
+    const int f3 = thread_get_state_port(kSelfPort, 0, dbg, &cnt);
+    cnt = 0;
+    const int f4 = thread_get_state_port(kSelfPort, 0, dbg, &cnt);
+    check(f3 == 4 && f4 == 4 && g_get_state_logs == before + 6 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 0 count 0") == 0,
+          "fork reset allows thread_get_state (0, 0) to log once again");
   }
 
   // 7. task_info (MIG 3405) exact and short capacities for flavors 7, 14, 19, 24, 28.

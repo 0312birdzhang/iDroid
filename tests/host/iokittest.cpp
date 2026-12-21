@@ -1146,6 +1146,56 @@ static void package_daemon_client(int fd) {
   ++g_package_ended;
 }
 
+static void test_package_exchange_eof() {
+  using namespace iokit_package;
+  std::vector<uint64_t> oscal;
+  std::vector<uint8_t> obytes;
+
+  // Clean EOF before the answer header must report kNotAttached even with stale errno == EAGAIN.
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    shutdown(sv[1], SHUT_WR);
+    bool broken = false;
+    errno = EAGAIN;
+    const int32_t ret = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 0, &oscal, &obytes, &broken);
+    expect("package EOF on header ignores stale EAGAIN", ret == kNotAttached && broken ? 1 : 0, 1);
+    close(sv[0]);
+    close(sv[1]);
+  } else {
+    expect("package EOF header socketpair", -1, 0);
+  }
+
+  // Clean EOF after the answer header (truncated payload) must also report kNotAttached.
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    const Answer hdr = {kMagic, 0, 0, 8};
+    const bool sent = send_all(sv[1], &hdr, sizeof hdr);
+    shutdown(sv[1], SHUT_WR);
+    bool broken = false;
+    errno = EAGAIN;
+    const int32_t ret = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 8, &oscal, &obytes, &broken);
+    expect("package EOF on payload ignores stale EAGAIN",
+           sent && ret == kNotAttached && broken ? 1 : 0, 1);
+    close(sv[0]);
+    close(sv[1]);
+  } else {
+    expect("package EOF payload socketpair", -1, 0);
+  }
+
+  // A real SO_RCVTIMEO timeout must still report kTimeout.
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    const timeval short_timeout = {0, 10000};
+    setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &short_timeout, sizeof short_timeout);
+    bool broken = false;
+    errno = 0;
+    const int32_t ret = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 0, &oscal, &obytes, &broken);
+    expect("package receive timeout reports kTimeout", ret == kTimeout && broken ? 1 : 0, 1);
+    close(sv[0]);
+    close(sv[1]);
+  } else {
+    expect("package timeout socketpair", -1, 0);
+  }
+}
+
 static void test_package_service(const char* root) {
   constexpr int32_t kUnsupported = static_cast<int32_t>(0xe00002c7);
   std::string match, type0, type7;
@@ -3320,6 +3370,7 @@ auto test_compass_motion = []() {
   test_compass_motion();
 
   test_scaler_host_fallbacks();
+  test_package_exchange_eof();
   test_package_service(root);
 
   {
