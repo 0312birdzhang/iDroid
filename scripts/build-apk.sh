@@ -61,7 +61,13 @@ javac --release 8 -Xlint:-options -cp "$JAVAC_CP" -d "$O/classes" $(find app/src
 find "$O/classes" -name '*.class' > "$O/dex-args.txt"
 for rj in $RUNTIME_JARS; do printf '%s\n' "$rj" >> "$O/dex-args.txt"; done
 "$D8" --lib "$JAR" --min-api 26 --output "$O/dex" "@$O/dex-args.txt"
-if [ -x "$BT/dexdump" ] && "$BT/dexdump" "$O/dex/classes.dex" | grep -qE "Class descriptor.*Landroid/(net/wifi/IWifiManager|bluetooth/IBluetoothManager|app/IActivityManager)"; then
+# The SDK's dexdump reads the dex back; Windows ships it as dexdump.exe, which `-x` does not
+# accept, so the leak check below would silently not run there.
+DEXDUMP=
+for cand in "$BT/dexdump" "$BT/dexdump.exe"; do
+  if [ -f "$cand" ]; then DEXDUMP="$cand"; break; fi
+done
+if [ -n "$DEXDUMP" ] && "$DEXDUMP" "$O/dex/classes.dex" | grep -qE "Class descriptor.*Landroid/(net/wifi/IWifiManager|bluetooth/IBluetoothManager|app/IActivityManager)"; then
   echo "build-apk.sh: compile-only hidden-api stub leaked into classes.dex" >&2
   exit 1
 fi
