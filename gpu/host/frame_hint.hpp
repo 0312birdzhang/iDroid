@@ -50,8 +50,12 @@
 // (Tensor G4), mostly on its middle cores at 0.6 to 2 GHz. ikernel names those threads
 // (kernel/gpu_link.h's kFrameThread): the thread that gives the compositor's swaps, and the main
 // thread of each process iOS spawned as an app, which XNU runs at user-interactive QoS. They go
-// in a second session, so that they displace none of this process's, with the same target and
-// reports: Android then holds SpringBoard's main thread and the thread that gives the swaps at a
+// in a second session, so that they displace none of this process's, with the same target.
+// An app can spend most of a refresh on its main thread before the compositor even swaps.
+// For the guest session only, the CPU time of the busiest participating app main thread
+// between reports bounds the reported work from below (guest_work.hpp). The original
+// swap-to-picture reports alone (--no-guest-work-hint) already held SpringBoard's main
+// thread and the thread that gives the swaps at a
 // uclamp_min of about 700 while frames run long, where both had 0. Swipes across the Home
 // Screen, App Library and Control Center on the Pixel 9's panel, held at 60 Hz, then showed a
 // scroll's first frame 121 ms after the touch at the median against 142 ms, and missed 1.6% of
@@ -103,6 +107,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "guest_work.hpp"
 
 class FrameHint {
   using GetManager = void* (*)();
@@ -232,6 +238,7 @@ class FrameHint {
     // A guest thread's name, false where the thread is gone: one that is gone or now another's
     // leaves the guest's session.
     bool (*guest_comm)(int32_t tid, char (&comm)[64]) = nullptr;
+    GuestWork::Read guest_runtime = nullptr;  // empty for swap-to-picture reports alone
     CreateSession create = nullptr;
     UpdateTarget update_target = nullptr;
     ReportActual report = nullptr;
@@ -243,7 +250,10 @@ class FrameHint {
   };
 
   // `say` writes a line of the host's log.
-  explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) { defaults(); }
+  explicit FrameHint(void (*say)(const char* fmt, ...), bool guest_work = true) : say_(say) {
+    defaults();
+    if (guest_work) seams_.guest_runtime = &GuestWork::runtime;
+  }
 
   // A test's: the service and the process as `seams` gives them, with `manager` its own.
   FrameHint(void (*say)(const char* fmt, ...), const Seams& seams, void* manager)
@@ -293,7 +303,17 @@ class FrameHint {
     if (unsupported_) return;
     // iOS's threads keep a clock of their own: this process's, once due, can wait frames on end
     // for a placement scan's snapshot, and theirs are not read again at each of those frames.
-    if (guests_changed_ || guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs) update_guests(now);
+    if (guests_changed_ || guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs) {
+      update_guests(now);
+      if (seams_.guest_runtime) {
+        std::vector<int32_t> apps;
+        for (const auto& g : guests_)
+          if (!g.compositor && !is_shell_guest(g.comm) &&
+              std::binary_search(guest_tids_.begin(), guest_tids_.end(), g.tid))
+            apps.push_back(g.tid);
+        guest_work_.members(apps);
+      }
+    }
     if (!session_ && !guest_session_) return;
     if (session_ && effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
@@ -315,12 +335,24 @@ class FrameHint {
       sparse_since_ = last_report_at_;
     if (resume) reported_ns = std::max(actual_ns, effective_target * 2);
     last_report_at_ = now;
-    for (void* session : {session_, guest_session_}) {
-      if (!session) continue;
+    auto send = [&](void* session, int64_t duration) {
+      if (!session) return 0;
       if (resume && seams_.notify_workload_increase)
         seams_.notify_workload_increase(session, true, true, "idroid-resume");
-      seams_.report(session, reported_ns);
+      return seams_.report(session, duration);
+    };
+    int64_t guest_ns = reported_ns;
+    if (guest_session_ && seams_.guest_runtime) {
+      const int64_t cpu = guest_work_.sample(now, period_ns, seams_.guest_runtime);
+      if (drawn && !resume && cpu > 0) {
+        guest_ns = std::max(guest_ns, cpu);
+        ++guest_samples_;
+        guest_cpu_ns_ += cpu;
+        if (cpu > reported_ns) ++guest_bounds_;
+      }
     }
+    send(session_, reported_ns);
+    if (send(guest_session_, guest_ns) && seams_.guest_runtime) ++guest_errors_;
     note(now, actual_ns, drawn);
   }
 
@@ -338,6 +370,7 @@ class FrameHint {
     for (auto it = guests_.begin(); it != guests_.end(); ++it) {
       if (it->tid != tid) continue;
       if (it->comm == comm && (it->compositor || !compositor)) return;  // nothing new
+      if (seams_.guest_runtime) guest_work_.forget(tid);
       guests_.erase(it);
       break;
     }
@@ -957,6 +990,12 @@ class FrameHint {
     if (timed_out_)
       say_("the frame hint: %zu presents timed out waiting for the window's draw in %.2f s",
            timed_out_, seconds);
+    if (guest_samples_ || guest_errors_) {
+      say_("guest work: %u samples, %u above copy, %lld us mean CPU, %u errors",
+           guest_samples_, guest_bounds_,
+           static_cast<long long>(guest_samples_ ? guest_cpu_ns_ / guest_samples_ / 1000 : 0), guest_errors_);
+      guest_cpu_ns_ = guest_samples_ = guest_bounds_ = guest_errors_ = 0;
+    }
     times_.clear();
     timed_out_ = 0;
     since_ = now;
@@ -983,6 +1022,9 @@ class FrameHint {
   std::vector<int32_t> guest_asked_;  // those standing when it was last asked for, in rank
   int64_t guest_target_ns_ = 0;
   bool guest_refused_ = false;
+  GuestWork guest_work_;
+  int64_t guest_cpu_ns_ = 0;
+  unsigned guest_samples_ = 0, guest_bounds_ = 0, guest_errors_ = 0;
   std::vector<int32_t> all_;   // this process's, as last read
   int32_t reporter_ = 0;  // last reporter observed at the normal scan interval
   std::vector<Thread> pending_;
