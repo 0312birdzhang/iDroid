@@ -89,3 +89,4 @@ Pull-scaled-vertex-attributes-missing-fixed-function.patch
 Runtime-avoid-multisample-tile-reads-on-PowerVR-buil.patch
 Runtime-keep-XR10-surface-alpha-in-views-and-feedbac.patch
 Refresh-shader-API-and-runtime-records-for-the-rebas.patch
+Own-kernels-work-the-YCbCr-store-in-32-bits-where-it.patch
