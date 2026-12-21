@@ -635,7 +635,10 @@ public final class MainActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
         if (!watch && !mac && e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) && gamepad.touch(e)) return true;
-        return super.dispatchTouchEvent(e);
+        boolean wakeAfter = macControls != null && macControls.onPhoneTouchBeforeDispatch(e);
+        boolean handled = super.dispatchTouchEvent(e);
+        if (wakeAfter) macControls.wakeFromBlackout();
+        return handled;
     }
 
     @Override
@@ -964,7 +967,7 @@ public final class MainActivity extends Activity {
     private void syncPerformanceOverlay(boolean inPip) {
         if (performance == null) return;
         boolean hidden = !resumed || inPip
-                || (macControls != null && macControls.isBarOpen());
+                || (macControls != null && (macControls.isBarOpen() || macControls.isBlackedOut()));
         performance.sync(hidden);
     }
     @Override
@@ -1014,6 +1017,10 @@ public final class MainActivity extends Activity {
     }
 
     private void applyPanelBrightness() {
+        if (macControls != null && macControls.isBlackedOut()) {
+            WindowBrightness.setBlackout(this, true);
+            return;
+        }
         if (panel != null) panel.applyBrightness(this);
         else WindowBrightness.apply(this);
     }
