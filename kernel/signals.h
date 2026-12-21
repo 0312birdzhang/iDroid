@@ -235,6 +235,10 @@ extern "C" int idroid_guest_write(void* dst, const void* src, size_t n);
 // Fault-contained 32-bit atomic compare-exchange on aligned guest memory (entry.S).
 // Returns 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.
 extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired);
+// Fault-contained load-acquire and store-release (1, 2, 4, or 8 bytes) on guest memory (entry.S).
+// Return 0 on success, -1 on SIGSEGV/SIGBUS.
+extern "C" int idroid_guest_load_acq(const void* addr, uint64_t* out, unsigned size);
+extern "C" int idroid_guest_store_rel(void* addr, uint64_t val, unsigned size);
 extern "C" char idroid_guest_word_fault_lo[];
 extern "C" char idroid_guest_word_fault_hi[];
 extern "C" char idroid_guest_word_recover[];
