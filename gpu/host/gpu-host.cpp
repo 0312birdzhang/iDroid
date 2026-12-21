@@ -370,6 +370,7 @@ struct Client {
   int connections = 0;
   int calls = 0;  // in flight
   std::atomic<bool> closed{false};  // its close has begun: no call starts
+  bool drained = false;  // close_context finished, including calls already in flight
   bool has_context = false;
   uint32_t context = 0;
   uint32_t first_unit = 0, units = 0;  // its run of the GPU's addresses (RgfxContextSlots.hpp)
@@ -753,13 +754,40 @@ class Host {
             rp.result = kIOReturnUnsupported;
             break;
           }
-          rp.scalars_out = 1;
+          rp.scalars_out = 2;
           rp.out[0] = ram_size_;
+          rp.out[1] = gpulink::kSurfacePolling;
           pass_fd = ram_fd_;
           break;
         case gpulink::kSurfaceLock:
           rp.result = surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0);
           break;
+        case gpulink::kSurfacePoll: {
+          // A buffer's deallocator may still owe us its block after the last
+          // IOSurface reference goes away, sometimes on this very guest thread.
+          // Keep making, syncing and releasing blocks busy until actually erased.
+          std::lock_guard<std::mutex> hold(surface_lock_);
+          rp.scalars_out = 1;
+          ++surface_polls_;
+          surface_checks_ += rq.scalars_in;
+          for (uint32_t i = 0; i < rq.scalars_in; ++i) {
+            if (surfaces_.count(static_cast<uint32_t>(rq.in[i]))) ++surface_deferred_;
+            else rp.out[0] |= uint64_t{1} << i;
+          }
+          break;
+        }
+        case gpulink::kSurfaceClientGone: {
+          std::lock_guard<std::mutex> hold(lock_);
+          const uint64_t id = rq.in[0];
+          if (rq.scalars_in != 1 || !id || id > client_ids_) {
+            rp.result = kIOReturnBadArgument;
+            break;
+          }
+          auto it = clients_.find(id);
+          rp.scalars_out = 1;
+          if (it == clients_.end() || it->second->drained) rp.out[0] = id;
+          break;
+        }
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
           break;
@@ -877,6 +905,8 @@ class Host {
       say("surfaces: %zu blocks in place; %llu made, %llu locks, %llu downloads", surfaces_.size(),
           (unsigned long long)surface_serials_, (unsigned long long)surface_locks_,
           (unsigned long long)surface_downloads_);
+      say("surface polls: %llu batches, %llu checks, %llu deferred", (unsigned long long)surface_polls_,
+          (unsigned long long)surface_checks_, (unsigned long long)surface_deferred_);
       for (const auto& [id, b] : surfaces_)
         say("  surface %u: block %#llx, %llu KiB at %#llx, %zu holders, generation %llu%s%s%s, %zu writes pending",
             id, (unsigned long long)b.offset, (unsigned long long)(b.length >> 10),
@@ -1555,6 +1585,7 @@ class Host {
     }
     if (closer) close_context(*c);
     std::lock_guard<std::mutex> hold(lock_);
+    if (closer) c->drained = true;
     if (--c->connections == 0) {
       VERBOSE("client %llu gone (%s)", (unsigned long long)c->id, c->name.c_str());
       clients_.erase(c->id);
@@ -3240,7 +3271,7 @@ class Host {
   // The release of surface `surface`'s block, which nobody holds and which is marked `releasing`.
   // The device refuses it while an object of any context lies in the block. The block then stays
   // the surface's, with the device's copy of the pixels: a lock still makes the pages current, a
-  // process may ask for the block again, and surface_gone() keeps the pages from another surface,
+  // process may ask for the block again, and both release queries keep the pages from another surface,
   // since the release asked again writes that copy to them.
   bool surface_release(Client& c, uint32_t surface, uint64_t offset) {
     RgfxBlockRelease release = {};
@@ -3916,6 +3947,7 @@ class Host {
   std::unordered_map<uint64_t, SurfaceBlock*> surfaces_by_offset_;
   SurfaceWrites surface_writes_;
   uint64_t surface_serials_ = 0;
+  uint64_t surface_polls_ = 0, surface_checks_ = 0, surface_deferred_ = 0;
   uint64_t surface_locks_ = 0, surface_downloads_ = 0;
   uint32_t surfaces_refused_ = 0, surface_downloads_refused_ = 0, surface_waits_out_ = 0;
 
