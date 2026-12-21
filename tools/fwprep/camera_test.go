@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	for _, name := range []string{"Back Camera", "Front Camera"} {
 		devices = append(devices, map[string]any{"uniqueName": name, "MultiStream": map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}, "Video": map[string]any{}}}})
 	}
+	devices = append(devices, map[string]any{"uniqueName": "Microphone"})
 	if err := writePlist(profilePath, map[string]any{
 		"AVCaptureDevices": devices,
 		"AVCaptureDeviceCommonSettings": map[string]any{
@@ -120,6 +122,21 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	if len(got["AVCaptureDevices"].([]any)) != 2 {
 		t.Fatal("upgrade lost the front camera")
 	}
+	withoutMic := read(profilePath)
+	if err := cameraCmd([]string{root, module, caps, "-microphone"}); err != nil {
+		t.Fatal(err)
+	}
+	var enabled struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(read(profilePath), &enabled); err != nil {
+		t.Fatal(err)
+	}
+	if len(enabled.AVCaptureDevices) != 3 || enabled.AVCaptureDevices[2]["uniqueName"] != "Microphone" {
+		t.Fatalf("missing microphone on upgrade: %v", enabled.AVCaptureDevices)
+	}
+	run("updated", both)
+	if !bytes.Equal(withoutMic, read(profilePath)) {
+		t.Fatal("disabling microphone did not restore the camera-only profile")
+	}
 	common := got["AVCaptureDeviceCommonSettings"].(map[string]any)
 	pools := common["initialMemoryPoolSizeDistributionsMB"].(map[string]any)
 	if pools["RealTime"] != uint64(24) || common["BackgroundBlurSupported"] != false ||
@@ -151,7 +168,7 @@ func TestCameraUltraWide(t *testing.T) {
 	}
 	lens := cameraLens{Width: 4080, Height: 3060}
 	three := map[string]cameraLens{"Back Camera": lens, "Front Camera": lens, ultraWideCamera: lens}
-	out, err := configureCameraProfile(profile("Back Camera", "Back Dual Wide Camera", "Back Ultra Wide Camera", "Front Camera"), three)
+	out, err := configureCameraProfile(profile("Back Camera", "Back Dual Wide Camera", "Back Ultra Wide Camera", "Front Camera"), three, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +184,7 @@ func TestCameraUltraWide(t *testing.T) {
 		t.Fatalf("streams = %v", streams)
 	}
 	// A profile without an ultra wide device keeps the other two.
-	if out, err = configureCameraProfile(profile("Back Camera", "Front Camera"), three); err != nil {
+	if out, err = configureCameraProfile(profile("Back Camera", "Front Camera"), three, false); err != nil {
 		t.Fatal(err)
 	}
 	var two struct{ AVCaptureDevices []map[string]any }
@@ -198,7 +215,7 @@ func TestCameraUltraWideWithoutPresets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := configureCameraProfile(b, three)
+		out, err := configureCameraProfile(b, three, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +312,7 @@ func TestCameraResolutionPresets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := configureCameraProfile(source, map[string]cameraLens{"Front Camera": lens})
+		out, err := configureCameraProfile(source, map[string]cameraLens{"Front Camera": lens}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,6 +349,49 @@ func TestCameraResolutionPresets(t *testing.T) {
 		}
 		if m.AVCaptureSessionPresets["Photo"].DeviceFormat != sensor || (lens.Width >= 1280 && m.AVCaptureSessionPresets["High"].DeviceFormat != "720p30") {
 			t.Fatalf("other presets changed: %+v", m.AVCaptureSessionPresets)
+		}
+	}
+}
+
+func TestCameraKeepsMicrophonePresets(t *testing.T) {
+	mic := map[string]any{
+		"uniqueName":                 "Microphone",
+		"AVCaptureSessionPresetHigh": map[string]any{"TestAudioSetting": true},
+	}
+	source, err := plist.Marshal(map[string]any{"AVCaptureDevices": []any{
+		mic,
+		map[string]any{"uniqueName": "Back Dual Wide Camera"},
+		map[string]any{"uniqueName": "Back Camera", "MultiStream": map[string]any{
+			"AVCaptureSessionPresets": map[string]any{"Video": map[string]any{}},
+		}},
+	}}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lenses := map[string]cameraLens{"Front Camera": {Width: 1280, Height: 720}}
+	if _, err := configureCameraProfile(source, lenses, true); err == nil {
+		t.Fatal("microphone satisfied a missing lens")
+	}
+	lenses = map[string]cameraLens{"Back Camera": {Width: 1280, Height: 720}}
+	for _, withMic := range []bool{false, true} {
+		out, err := configureCameraProfile(source, lenses, withMic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ AVCaptureDevices []map[string]any }
+		if _, err := plist.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		devices := got.AVCaptureDevices
+		if len(devices) == 0 || devices[0]["uniqueName"] != "Back Camera" {
+			t.Fatalf("missing back camera: %v", devices)
+		}
+		if withMic {
+			if len(devices) != 2 || !reflect.DeepEqual(devices[1], mic) {
+				t.Fatalf("expected the original microphone, got %v", devices)
+			}
+		} else if len(devices) != 1 {
+			t.Fatalf("unexpected devices without input: %v", devices)
 		}
 	}
 }
@@ -400,6 +460,7 @@ func TestCameraBackARKitFormats(t *testing.T) {
 	out, err := configureCameraProfile(
 		makeProfile(map[string]any{"visionDataDeliverySupported": true}, map[string]any{"visionDataDeliverySupported": true}),
 		map[string]cameraLens{"Back Camera": {Width: 4096, Height: 3072}, "Front Camera": {Width: 3264, Height: 2448}},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -425,6 +486,7 @@ func TestCameraBackARKitFormats(t *testing.T) {
 	out, err = configureCameraProfile(
 		makeProfile(nil, nil),
 		map[string]cameraLens{"Back Camera": {Width: 1920, Height: 1440}},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -438,6 +500,7 @@ func TestCameraBackARKitFormats(t *testing.T) {
 	out, err = configureCameraProfile(
 		makeProfile(nil, nil),
 		map[string]cameraLens{"Back Camera": {Width: 1600, Height: 1200}},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -453,6 +516,7 @@ func TestCameraBackARKitFormats(t *testing.T) {
 	out, err = configureCameraProfile(
 		makeProfile(nil, nil),
 		map[string]cameraLens{"Back Camera": {Width: 640, Height: 480}},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
