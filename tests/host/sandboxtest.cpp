@@ -296,6 +296,64 @@ static void test_extension_table_and_policy() {
   exts.clear();
   check("selective clear revokes active entry",
         exts.count() == 0 && !exts.allows(app_b, false) && !exts.release(h_one));
+
+  // ExtensionTable::grant upgrades a no-access entry and rejects invalid/inactive handles or paths.
+  int64_t h_grant = exts.add(sb::Access::kNone, nullptr);
+  check("grant rejects invalid handles (0, -1)",
+        !exts.grant(0, sb::Access::kReadWrite, app_b) &&
+            !exts.grant(-1, sb::Access::kReadWrite, app_b));
+  check("grant rejects unknown handle", !exts.grant(h_grant + 1000, sb::Access::kReadWrite, app_b));
+  check("grant rejects invalid paths",
+        !exts.grant(h_grant, sb::Access::kReadWrite, nullptr) &&
+            !exts.grant(h_grant, sb::Access::kReadWrite, "") &&
+            !exts.grant(h_grant, sb::Access::kReadWrite, "relative/path") &&
+            !exts.allows(app_b, false));
+  check("grant succeeds on active no-access entry",
+        exts.grant(h_grant, sb::Access::kReadWrite, app_b) &&
+            exts.allows(app_b, false) && exts.allows(app_b, true) && !exts.allows(app_a2, false));
+  check("release revokes granted entry",
+        exts.release(h_grant) && !exts.allows(app_b, false) && !exts.allows(app_b, true) &&
+            !exts.release(h_grant));
+  check("grant rejects released handle", !exts.grant(h_grant, sb::Access::kReadWrite, app_b));
+
+  // Long path (>511 bytes) and kMaxPathLen boundary in ExtensionTable::grant.
+  std::string long_path = std::string(app_b) + "/";
+  long_path.append(600 - long_path.size(), 'x');
+  std::string prefix_511 = long_path.substr(0, 511);
+  std::string sibling_511 = prefix_511;
+  sibling_511.back() = 'y';
+  int64_t h_long = exts.add(sb::Access::kNone, nullptr);
+  check("grant succeeds for >511-byte path without prefix leak",
+        exts.grant(h_long, sb::Access::kReadWrite, long_path.c_str()) &&
+            exts.allows(long_path.c_str(), true) && !exts.allows(prefix_511.c_str(), false) &&
+            !exts.allows(sibling_511.c_str(), false));
+  check("release revokes >511-byte granted entry",
+        exts.release(h_long) && !exts.allows(long_path.c_str(), false));
+
+  std::string too_long = std::string(app_b) + "/";
+  too_long.append(sb::kMaxPathLen - too_long.size(), 'z');
+  std::string too_long_var = "/var/mobile/Containers/Data/Application/UUID-B/";
+  too_long_var.append(sb::kMaxPathLen - 4 - too_long_var.size(), 'v');  // expands past kMaxPathLen
+  std::string expanded_var = "/private" + too_long_var;
+  std::string expanded_prefix_1023 = expanded_var.substr(0, sb::kMaxPathLen - 1);
+  std::string prefix_var_511 = expanded_var.substr(0, 511);
+  std::string prefix_var_raw_511 = too_long_var.substr(0, 511);
+  std::string sibling_var = too_long_var;
+  sibling_var.back() = 'w';
+  int64_t h_over = exts.add(sb::Access::kNone, nullptr);
+  check("grant rejects >=kMaxPathLen path without granting prefix",
+        !exts.grant(h_over, sb::Access::kReadWrite, too_long.c_str()) &&
+            !exts.allows(too_long.substr(0, sb::kMaxPathLen - 1).c_str(), false) &&
+            !exts.allows(prefix_511.c_str(), false));
+  // normalize_guest_path falls through to unexpanded /var/... when /private/var/... exceeds
+  // kMaxPathLen (pre-existing); verify no truncated prefix or sibling is ever granted.
+  (void)exts.grant(h_over, sb::Access::kReadWrite, too_long_var.c_str());
+  check("expanding /var path grants no truncated prefix or sibling",
+        !exts.allows(prefix_var_511.c_str(), false) &&
+            !exts.allows(prefix_var_raw_511.c_str(), false) &&
+            !exts.allows(expanded_prefix_1023.c_str(), false) &&
+            !exts.allows(sibling_var.c_str(), false));
+  check("release over-limit test handle", exts.release(h_over));
 }
 
 static void test_container_manager_auth() {

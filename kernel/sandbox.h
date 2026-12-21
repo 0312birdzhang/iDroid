@@ -435,6 +435,19 @@ class ExtensionTable {
     return -1;
   }
 
+  // Gives an entry that was added without access its access.
+  bool grant(int64_t handle, Access access, const char* canonical_path) {
+    char norm[kMaxPathLen] = {};
+    if (handle <= 0 || !normalize_guest_path(canonical_path, norm, sizeof norm)) return false;
+    for (Entry& e : entries_) {
+      if (!e.active || e.handle != handle) continue;
+      e.access = access;
+      snprintf(e.path, sizeof e.path, "%s", norm);
+      return true;
+    }
+    return false;
+  }
+
   bool release(int64_t handle) {
     if (handle <= 0) return false;
     for (int i = 0; i < kMaxExtensions; ++i) {
@@ -551,6 +564,9 @@ int issue_extension(const char* ext_class, uint32_t type, const char* subject, u
                     int32_t target_pid, char* out_tok, size_t out_cap);
 int consume_extension(const char* tok, size_t tok_len, int64_t* handle_out,
                       char* container_out = nullptr, size_t container_cap = 0);
+// For a consumed container token: the container becomes the process's own if it has none,
+// otherwise the handle becomes an extension for it.
+void assign_container(int64_t handle, const char* path);
 int release_extension(int64_t handle);
 
 }  // namespace idroid::sandbox

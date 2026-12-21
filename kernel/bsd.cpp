@@ -3762,14 +3762,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         char tok[sandbox::kMaxTokenLen];
         if (!copy_in(tok, args[0], args[1])) return Sys::fail(d::EFAULT_);
         int64_t h = -1;
-        char cpath[512] = {};
+        char cpath[sandbox::kMaxSubjectLen] = {};
         if (int e = sandbox::consume_extension(tok, args[1], &h, cpath, sizeof cpath))
           return Sys::fail(e);
         if (args[2] && !copy_out(args[2], &h, sizeof h)) {
           sandbox::release_extension(h);
           return Sys::fail(d::EFAULT_);
         }
-        if (cpath[0]) proc::consume_container(cpath);
+        if (cpath[0]) sandbox::assign_container(h, cpath);
         return Sys::ok();
       }
       if (policy && strcmp(policy, "Sandbox") == 0 && call == 7) {
