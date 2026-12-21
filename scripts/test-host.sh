@@ -75,6 +75,7 @@ HOST_TESTS="
   iokittest
   scalertest
   signtest
+  sigpendingtest
   semtest
   codesigntest
   vmforktest
@@ -246,6 +247,7 @@ if [ -x "$CXX" ]; then
   link_test iokittest      tests/host/iokittest.cpp "$OBJ/iokit.o" "$OBJ/device_id.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test scalertest     tests/host/scalertest.cpp "$OBJ/scaler.o" "$OBJ/log.o"
   link_test signtest       tests/host/signtest.cpp
+  link_test sigpendingtest tests/host/sigpendingtest.cpp
   link_test codesigntest   tests/host/codesigntest.cpp
   link_test knownfiletest tests/host/knownfiletest.cpp
   link_test sysctltest     tests/host/sysctltest.cpp
@@ -430,6 +432,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/signtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/signtest.cpp -o build/host/signtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/sigpendingtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/sigpendingtest.cpp -o build/host/sigpendingtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/codesigntest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
