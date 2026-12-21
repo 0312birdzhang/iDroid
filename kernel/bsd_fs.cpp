@@ -333,15 +333,7 @@ void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
   strncpy(reinterpret_cast<char*>(out + 1112), m.from, 1023);
 }
 
-int fd_guest_path(int fd, char* out) {
-  char proc[64], host_path[path::kMax];
-  path::format_proc_self_fd(proc, sizeof proc, fd);
-  ssize_t n = readlink(proc, host_path, sizeof host_path - 1);
-  if (n <= 0) return d::EBADF_;
-  host_path[n] = 0;
-  if (!path::strip_root(host_path, out)) strcpy(out, host_path);
-  return 0;
-}
+using path::fd_guest_path;
 
 // (dirfd, path) -> host path, guest path.
 int at_path(int64_t dirfd, const char* g, bool follow, char* host_out, char* guest_out = nullptr,
@@ -671,6 +663,14 @@ constexpr uint32_t kCmnExtKnown = kCmnExtRelPath | kCmnExtLinkId | kCmnExtNoFirm
                                   kCmnExtRealDev | kCmnExtRealFsid;
 constexpr uint32_t kCmnExtValidMask = 0x1FFC, kForkValidMask = 0x3;
 
+// Keep metadata tied to the resolved parent even if the caller replaces
+// its directory descriptor after getdents. Only sealed parents can cache it.
+struct BulkDirectory {
+  const uint32_t* attrs;  // checked once before the first directory read
+  const char* sealed_parent;
+  uint64_t ino = 0;
+};
+
 // The caller holds the inode stripe. Older Data trees may already have
 // UF_TRACKED set without an ID. Allocate once, even on the first lookup.
 int document_flags(int fd, uint32_t* flags, uint32_t* id, bool finish = false, bool* readable = nullptr) {
@@ -720,9 +720,11 @@ bool folds_names(const char* host_path, int fd, const struct stat& st, bool* kno
 }
 
 Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist, uint64_t buf,
-                   uint64_t size, uint64_t options, int fd = -1, bool dir_only = false, bool listed = false) {
-  uint32_t al[6];  // bitmapcount|reserved, common, vol, dir, file, fork
-  memcpy(al, gp<uint8_t>(alist), 24);
+                   uint64_t size, uint64_t options, int fd = -1, bool dir_only = false,
+                   BulkDirectory* bulk = nullptr) {
+  uint32_t single[6];  // bitmapcount|reserved, common, vol, dir, file, fork
+  if (!bulk && !copy_in(single, alist, sizeof single)) return Sys::fail(d::EFAULT_);
+  const uint32_t* al = bulk ? bulk->attrs : single;
   uint32_t common = al[1], vol = al[2], dir = al[3], file = al[4], fork = al[5];
   const bool use_fork = (options & kFsoptCmnExtended) != 0;
   const uint32_t ext = use_fork ? fork & kCmnExtKnown : 0;
@@ -745,7 +747,11 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     fd = pin.fd;
   }
   struct stat st;
-  int r = fd >= 0 ? fstat(fd, &st) : nofollow ? lstat(host_path, &st) : stat(host_path, &st);
+  const char* name = strrchr(guest_path, '/');
+  name = name && name[1] ? name + 1 : guest_path;
+  int r;
+  if (fd >= 0) r = fstat(fd, &st);
+  else r = nofollow ? lstat(host_path, &st) : stat(host_path, &st);
   if (r != 0) return Sys::fail(d::err(errno));
   if (dir_only && !S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTDIR_);
   bool need_owner = (common & (0x8000u | 0x10000u)) != 0;
@@ -807,8 +813,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     o.put(set, 20);
   }
   if (error_packed) o.put32(0);
-  const char* name = strrchr(guest_path, '/');
-  name = name && name[1] ? name + 1 : guest_path;
+  const bool listed = bulk != nullptr;
   Mount mnt = mount_of(guest_path);
   const int32_t devid = firmlink_mount(guest_path) ? kMacMounts[0].fsid : mnt.fsid;  // one mount snapshot
   bool sealed_sys = strcmp(mnt.on, "/") == 0 && d::is_macos_sealed_guest_path(guest_path);
@@ -840,6 +845,15 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
         pg[plen] = 0;
         if (strcmp(pg, mnt.on) == 0) {
           parent_ino = 2;
+        } else if (bulk && bulk->sealed_parent) {
+          if (!bulk->ino) {
+            struct stat pst;
+            if (stat(bulk->sealed_parent, &pst) == 0) bulk->ino = pst.st_ino;
+          }
+          if (bulk->ino) {
+            parent_ino = bulk->ino;
+            record_inode_path(devid, parent_ino, pg, true);
+          }
         } else if (path::resolve(pg, true, ph) == 0) {
           struct stat pst{};
           if (stat(ph, &pst) == 0) {
@@ -2826,8 +2840,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;
     case B_fchdir:
-      if ((e = fd_guest_path(static_cast<int>(a[0]), gpath))) { *out = Sys::fail(e); return true; }
-      e = path::chdir(gpath);
+      e = path::chdir_fd(static_cast<int>(a[0]));
       if (!e) proc::set_cwd(path::process_cwd());
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;
@@ -2839,8 +2852,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     case B___pthread_fchdir:
       if (static_cast<int>(a[0]) == -1) { path::thread_cwd_clear(); *out = Sys::ok(); return true; }
-      if ((e = fd_guest_path(static_cast<int>(a[0]), gpath))) { *out = Sys::fail(e); return true; }
-      *out = (e = path::chdir(gpath, true)) ? Sys::fail(e) : Sys::ok();
+      *out = (e = path::chdir_fd(static_cast<int>(a[0]), true)) ? Sys::fail(e) : Sys::ok();
       return true;
     case B_pipe: {
       int fds[2];
@@ -3161,8 +3173,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (dirfd, alist, buf, size, options): one packed record per entry, each starting
       // with its u32 length; the directory offset moves past the entries returned.
       int dfd = static_cast<int>(a[0]);
-      char dir_guest[path::kMax];
-      if ((e = fd_guest_path(dfd, dir_guest))) { *out = Sys::fail(e); return true; }
+      char dir_guest[path::kMax], dir_host[path::kMax];
+      if ((e = fd_guest_path(dfd, dir_guest, dir_host))) { *out = Sys::fail(e); return true; }
       if (sandbox::profile_vault_denied(nullptr, dfd)) { *out = Sys::fail(d::EPERM_); return true; }
       if (a[4] & 0x40) {  // FSOPT_LIST_SNAPSHOT (fs_snapshot_list): volumes here have none
         *out = Sys::ok(0);
@@ -3180,9 +3192,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EINVAL_);
         return true;
       }
-      char dir_host[path::kMax];
-      if ((e = path::resolve(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
+      const bool sealed = dir_host[0] != 0;
+      if (!sealed && (e = path::resolve(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
       char ch[path::kMax], cg[path::kMax];
+      BulkDirectory bulk{al, sealed ? dir_host : nullptr};
       const size_t hlen = strlen(dir_host);
       const size_t glen = (dir_guest[0] == '/' && dir_guest[1] == '\0') ? 0 : strlen(dir_guest);
       if (hlen + 1 < sizeof ch) {
@@ -3218,13 +3231,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           alignas(8) uint8_t rec[8192];
           Sys r = do_getattrlist(ch, cg, a[1], reinterpret_cast<uint64_t>(rec), sizeof rec - 8,
                                  kFsoptNoFollow | kFsoptCmnExtended | (a[4] & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/), -1, false,
-                                 /*listed=*/true);
+                                 &bulk);
           if (r.err) {
             // A failed document lookup must not silently hide a Mac file.
             // Return completed records first, then retry from this entry.
-            uint32_t common;
-            memcpy(&common, gp<uint8_t>(a[1]) + 4, sizeof common);
-            if (d::g_macos_ssv && (common & 0x100000) && r.err != d::ENOENT_) {
+            if (d::g_macos_ssv && (al[1] & 0x100000) && r.err != d::ENOENT_) {
               lseek(dfd, pos, SEEK_SET);
               *out = count ? Sys::ok(count) : r;
               return true;
