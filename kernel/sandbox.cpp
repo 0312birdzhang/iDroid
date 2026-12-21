@@ -172,6 +172,16 @@ void on_exec(const char* canonical_exe_path) {
   proc::set_sandbox_bypass(g_bypass_entitlement);
 }
 
+bool profile_vault_denied(const char* host_path, int fd) {
+  // Profiles are not evaluated, but the vault that caches compiled ones is one no profile opens
+  // to its own process: WFSandboxEnter (siriactionsd, BackgroundShortcutRunner) fills it before
+  // applying the profile, then lists it and exits unless refused (NSFileReadNoPermissionError),
+  // even as root. Other vaults stay open to their entitled, sandboxed owners (ThumbnailsAgent's
+  // com.apple.QuickLook.thumbnailcache). The storage class test is #4020's.
+  return proc::sandboxed(proc::self_pid()) && profile_vault(host_path, fd);
+}
+
+
 bool host_path_denied(const char* host_path, bool need_write) {
   if (!g_shared || !g_shared->ready) return false;
   const char* guest = guest_path_from_host(host_path);
