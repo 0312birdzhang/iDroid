@@ -486,7 +486,15 @@ def main():
     args = ap.parse_args()
     out = output(args.out)
 
-    raw = json.loads(Path(args.releases).read_text()) if args.releases else fetch_releases()
+    if args.releases:
+        try:
+            raw = json.loads(Path(args.releases).read_text())
+        except OSError as error:
+            fail(f"--releases {args.releases}: {error.strerror or error}")
+        except ValueError as error:
+            fail(f"--releases {args.releases}: not JSON: {error}")
+    else:
+        raw = fetch_releases()
     if args.save_releases:
         Path(args.save_releases).write_text(json.dumps(raw))
     rels = releases(raw)
