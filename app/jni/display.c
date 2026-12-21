@@ -875,6 +875,37 @@ static void attach_cursor_image(void) {
   ASurfaceTransaction_delete(t);
 }
 
+// setGeometry can move a negative destination origin to (0, 0), leaving the
+// picture offset from the panel's touches. Clip those edges ourselves. The
+// source is in buffer coordinates, before the rotation.
+static int clipped_pixels(int origin, int end, int pixels) {
+  if (origin >= 0) return 0;
+  int64_t span = (int64_t)end - origin;
+  int64_t cut = (-(int64_t)origin * pixels + span / 2) / span;
+  return cut < pixels ? (int)cut : pixels - 1;
+}
+
+static void clip_panel(struct Look* look) {
+  ARect* d = &look->dest;
+  if (d->left >= 0 && d->top >= 0) return;
+  if (d->right <= 0 || d->bottom <= 0) {
+    look->placed = look->visible = 0;
+    return;
+  }
+  ARect* s = &look->source;
+  int swap = look->transform & ANATIVEWINDOW_TRANSFORM_ROTATE_90;
+  int x = clipped_pixels(d->left, d->right, swap ? s->bottom : s->right);
+  int y = clipped_pixels(d->top, d->bottom, swap ? s->right : s->bottom);
+  switch (look->transform) {
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_90:  s->bottom -= x; s->left += y; break;
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_180: s->right -= x; s->bottom -= y; break;
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_270: s->top += x; s->right -= y; break;
+    default: s->left += x; s->top += y; break;
+  }
+  if (d->left < 0) d->left = 0;
+  if (d->top < 0) d->top = 0;
+}
+
 // The layer's place and look and the cursor's as they should be now (g_lock held, g_layer
 // there): `look` cleared, then filled, so two of them compare as bytes.
 static void look_now(struct Look* look) {
@@ -887,6 +918,7 @@ static void look_now(struct Look* look) {
     look->source = (ARect){0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
     look->dest = (ARect){g_left, g_top, g_left + g_width, g_top + g_height};
     look->transform = g_transform;
+    clip_panel(look);
   }
   if (g_cursor_control) cursor_look(&look->cursor);
 }
