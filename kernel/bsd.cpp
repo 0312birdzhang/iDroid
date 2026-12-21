@@ -36,6 +36,7 @@
 #include <cstring>
 #include <ctime>
 #include <new>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1299,6 +1300,28 @@ bool anonymous_pipe(int fd) {
   return fstatfs(fd, &fs) == 0 && fs.f_type == PIPEFS_MAGIC;
 }
 
+// Guest exec replaces the image without a host execve. Host helpers also
+// own CLOEXEC pipes, so remember only guest markings. A slot may be closed,
+// reused or unmarked before exec: recheck the pipe identity and flag then.
+// Serialize the marking syscall and registration together with fork.
+Lock g_pipe_exec_lock;
+std::unordered_map<int, ino_t> g_exec_pipes;
+std::vector<int> g_pending_pipe_dups;
+
+void note_exec_pipe(int fd) {
+  struct stat st;
+  if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode) && anonymous_pipe(fd))
+    g_exec_pipes[fd] = st.st_ino;
+}
+
+int set_fd_flags(int fd, int flags) {
+  if (!(flags & FD_CLOEXEC)) return fcntl(fd, F_SETFD, flags);
+  Hold hold(g_pipe_exec_lock);
+  int result = fcntl(fd, F_SETFD, flags);
+  if (!result) note_exec_pipe(fd);
+  return result;
+}
+
 // A broken pipe still reports EPIPE. Block SIGPIPE only for this writer and
 // consume only a newly pending signal before restoring the thread's mask.
 template <typename Write, typename ShortWrite>
@@ -1359,13 +1382,21 @@ Sys do_fcntl(const uint64_t* a) {
       return host(fcntl(fd, F_SETFL, arg ? flags | O_NOATIME : flags & ~O_NOATIME));
     }
     case 0: return duplicated(fd, fcntl(fd, F_DUPFD, static_cast<int>(arg)));
-    case 67: return duplicated(fd, fcntl(fd, F_DUPFD_CLOEXEC, static_cast<int>(arg)));
+    case 67: {
+      int copy;
+      {
+        Hold hold(g_pipe_exec_lock);
+        copy = fcntl(fd, F_DUPFD_CLOEXEC, static_cast<int>(arg));
+        note_exec_pipe(copy);
+      }
+      return duplicated(fd, copy);
+    }
     case 1: {
       int flags = fcntl(fd, F_GETFD);
       return flags < 0 ? host(flags) : Sys::ok(flags | necp_clofork(fd));
     }
     case 2: {
-      int r = fcntl(fd, F_SETFD, static_cast<int>(arg));
+      int r = set_fd_flags(fd, static_cast<int>(arg));
       if (!r) necp_clofork(fd, static_cast<int>(arg & 2));
       return host(r);
     }
@@ -2406,6 +2437,7 @@ void end_open_exec() {
   g_execing = false;
 }
 void open_before_fork() {
+  g_pipe_exec_lock.lock();
   g_open_lock.lock();
   // Also freeze the synthetic /dev cursor table: the child must not
   // inherit g_dev_synth_lock locked by a thread that exists only in the
@@ -2416,11 +2448,16 @@ void open_after_fork(bool child) {
   if (child) {
     for (int fd : g_pending_opens) close(fd);
     g_pending_opens.clear();
+    // A concurrent dup3 may already have installed its pipe while the old
+    // socket lingers. Only the child knows which slot it actually inherited.
+    for (int fd : g_pending_pipe_dups) note_exec_pipe(fd);
+    g_pending_pipe_dups.clear();
     g_opening = 0;
     g_execing = false;
   }
   g_dev_synth_lock.unlock();
   g_open_lock.unlock();
+  g_pipe_exec_lock.unlock();
 }
 
 int spawn_open(const char* name, int flags, unsigned mode) {
@@ -2540,7 +2577,44 @@ int close_guest_slot(int fd) {
 int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
   Hold guard(fd_slot(to));
-  return change_fd(to, [&] { return flags ? dup3(from, to, flags) : dup2(from, to); });
+  if (!flags) return change_fd(to, [&] { return dup2(from, to); });
+  // The slot stripe serializes replacements of this destination. Keep
+  // fork and unrelated registrations free to proceed during SO_LINGER.
+  {
+    Hold hold(g_pipe_exec_lock);
+    g_pending_pipe_dups.push_back(to);
+  }
+  int result = change_fd(to, [&] { return dup3(from, to, flags); });
+  {
+    Hold hold(g_pipe_exec_lock);
+    std::erase(g_pending_pipe_dups, to);
+    note_exec_pipe(result);
+  }
+  return result;
+}
+
+int guest_pipe2(int* fds, int flags) {
+  if (!(flags & O_CLOEXEC)) return pipe2(fds, flags);
+  Hold hold(g_pipe_exec_lock);
+  if (pipe2(fds, flags)) return -1;
+  note_exec_pipe(fds[0]);
+  note_exec_pipe(fds[1]);
+  return 0;
+}
+
+void close_exec_pipes() {
+  // The only surviving guest thread, after spawn actions and queue reset.
+  for (auto [fd, ino] : g_exec_pipes) {
+    struct stat st;
+    if (fd == kLogFd || fstat(fd, &st) || st.st_ino != ino || !S_ISFIFO(st.st_mode) ||
+        !anonymous_pipe(fd) || fileport::is_internal_fd(fd)) continue;
+    int flags = fcntl(fd, F_GETFD);
+    if (flags >= 0 && (flags & FD_CLOEXEC)) {
+      fsevents::forget(fd);
+      close_guest_slot(fd);
+    }
+  }
+  g_exec_pipes.clear();
 }
 
 namespace {
@@ -2974,7 +3048,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       } else if (!a[3]) {
         new_flags = a[5] ? (*gp<int>(a[5]) & FD_CLOEXEC) : 0;
       }
-      if (new_flags != old_flags && fcntl(fd, F_SETFD, new_flags) < 0) return Sys::fail(d::err(errno));
+      if (new_flags != old_flags && set_fd_flags(fd, new_flags) < 0) return Sys::fail(d::err(errno));
       if (a[5]) *gp<int>(a[5]) = old_flags;
       return Sys::ok();
     }
@@ -3286,7 +3360,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         case 0x4004667fu:  // FIONREAD
           return host(ioctl(static_cast<int>(a[0]), 0x541B, gp<void>(a[2])));
         case 0x20006601u:  // FIOCLEX
-          return host(fcntl(static_cast<int>(a[0]), F_SETFD, FD_CLOEXEC));
+          return host(set_fd_flags(static_cast<int>(a[0]), FD_CLOEXEC));
         case 0x20006602u:  // FIONCLEX
           return host(fcntl(static_cast<int>(a[0]), F_SETFD, 0));
         case 0x40046501u:  // SIOCGKEVID: the id of the last event

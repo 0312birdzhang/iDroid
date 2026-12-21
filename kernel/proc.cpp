@@ -2703,6 +2703,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       case 2: {  // DUP2
         int nfd;
         memcpy(&nfd, act + 8, 4);
+        // As on XNU, dup2(fd, fd) leaves CLOEXEC set. INHERIT (case 3)
+        // explicitly clears it, as does duplication onto another slot.
         if (trap::replace_guest_slot(fd, nfd, 0) >= 0 && fd != nfd) {
           if (setexec) kevent::fd_duplicated(fd, nfd);
           trap::net_fd_closed(nfd);
@@ -2745,6 +2747,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   if (setexec) kevent::reset_after_exec();  // retire old queues after file actions
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
+  trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
   exec_image_impl(gpath, gpath, argv, envp, setexec);
 }
@@ -2853,6 +2856,7 @@ static void prepare_exec_replace() {
   iosurface::reset_after_fork();
   iokit::reset_after_fork();
   trap::reset_sync_after_fork();
+  trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
 }
 
