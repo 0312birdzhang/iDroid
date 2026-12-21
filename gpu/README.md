@@ -341,6 +341,15 @@ scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 2 0 1 1 0 0 1 0 1 0
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 8 0 1 1 0 0 0 0 1 0 1 0 1 0 1   # SMALL: load colour 0 under a tight scissor
 ```
 
+Run `scripts/test-gpu.sh /usr/local/bin/metalroute` for the Maps route case (#3709).
+The first draw reads a pair of bytes as floats and varies blue by sample. The second
+reads the colour attachment and swaps red and green. Check all 32 × 32 pixels at
+one and four samples. The resolved BGRA bytes should be 0/37/211/255 and
+96/37/211/255 respectively (blue within one). On PowerVR DXT 26.1@6967606 the
+four-sample fetch used to fail pipeline creation and leave 96/211/37/255. Only
+that driver build uses the feedback loop in place of multisample tile reads.
+Where scaled vertex formats are missing the vertex shader reads the bytes itself.
+
 `SMALL` draws into 1/8 of each cell on both axes. With `READ0` and `NOSEED`, the first
 round clears the stored output and subsequent rounds load it, with no full-frame seed draw.
 Check every pixel, including those outside the scissor. For GPU timings compare the
