@@ -188,3 +188,20 @@ kernel void photo_planes(constant PhotoPlanes& planes [[buffer(0)]], device floa
   result[x * 2 + 1] = planes.source.sample(linear, float2(0.5));
   planes.dest.write(value, uint2(1 - x, 0));
 }
+
+// metalmoon: exercise the whole signed 13-bit fraction grid and all packed codes.
+
+kernel void xr_store(texture2d<float, access::write> dst [[texture(0)]],
+                     uint2 p [[thread_position_in_grid]]) {
+  float f = float(int(p.y * 256 + p.x) - 32768) / 8192.0f;
+  dst.write(float4(f, f, f, 1), p);
+}
+
+kernel void xr_sample(texture2d<float> src [[texture(0)]], device float4 *o [[buffer(0)]],
+                      uint2 p [[thread_position_in_grid]]) {
+  constexpr sampler n(coord::normalized, address::clamp_to_edge, filter::nearest);
+  float2 xy = (float2(p) + 0.5f) / 256.f;
+  float4 r = src.read(p);
+  float4 t = src.sample(n, xy);
+  o[p.y * 256 + p.x] = float4(r.r, t.r, r.a, t.a);
+}
