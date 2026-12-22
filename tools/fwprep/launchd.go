@@ -789,7 +789,7 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
 				continue
 			}
 			label, _ := job["Label"].(string)
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && label == "com.apple.PineBoard") {
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
 				continue
 			}
 			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {

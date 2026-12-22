@@ -588,7 +588,7 @@ final class Kernel {
                 IosFiles.rootsChanged(c);
             }
         }
-        if (d == Device.TV && d == Device.current(c) && !d.installed(c))
+        if (d.importOnly() && d == Device.current(c) && !d.installed(c))
             Device.select(c, Device.PHONE);
         return moved;
     }
@@ -996,6 +996,7 @@ final class Kernel {
         String persisted = readDeviceIdentitySerial(new File(home(c), "root"));
         if (persisted != null) return persisted;
         Device d = Device.current(c);
+        if (d == Device.HOMEVIEW) return "H0MEV1EWJ490";
         if (d == Device.TV) return "F2LXJ0NNJ255";
         if (d == Device.PAD) return DEFAULT_PAD_SERIAL;
         if (d == Device.MAC) return DEFAULT_MAC_SERIAL;

@@ -7,6 +7,7 @@ For GPU development boot, GPU tests, frame-rate measurement, and `gpu-host` debu
 [gpu/README.md](../gpu/README.md).
 
 For a one-time Apple TV 4K import and Android remote gestures, see [tvOS](tvos.md).
+For the square touchscreen model, see [HomeView](homeview.md).
 
 ## Common commands
 
