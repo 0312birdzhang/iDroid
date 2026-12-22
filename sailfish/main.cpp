@@ -301,7 +301,12 @@ public:
         direct.stop();
     }
 
-    void start(const QString& directory, const QString& installed, RenderMode mode) {
+    void start(const QString& directory, const QString& installed, RenderMode mode, bool isPhone) {
+        phone = isPhone;
+        fast = phone && (qEnvironmentVariableIsSet("IDROID_60HZ") ? qgetenv("IDROID_60HZ") == "1"
+                          : QSettings().value("display/fast", true).toBool());
+        reduced = phone && (qEnvironmentVariableIsSet("IDROID_2X") ? qgetenv("IDROID_2X") == "1"
+                             : QSettings().value("display/reduced", false).toBool());
         bootClock.start();
         homeOverlay.setEnabled(!watch);
         const QDir firmwareDir(installed);
@@ -378,6 +383,10 @@ public:
         reservation.close();
         log = cache.filePath(QStringLiteral("ikernel.log"));
         gpuLog = cache.filePath(QStringLiteral("gpu-host.log"));
+        if (phone && !prepareScale()) {
+            fail(localized("Cannot update the display scale.", "无法更新显示缩放比例。"));
+            return;
+        }
         if (mode == RenderMode::Cpu) {
             renderer = Renderer::Cpu;
             startup = localized("Starting the system on the CPU…", "正在用 CPU 启动系统…");
@@ -464,7 +473,10 @@ private:
             return;
         }
         gpuWorkDir = workDir;
-        if (!nativeGpu && allowDirect && QFileInfo(displayRelay).isExecutable()) {
+        // On phones the v1 relay can stall after its first present, before a
+        // Wayland callback. Keep Metal compositing but skip relay setup entirely.
+        const bool useRelay = !phone || qgetenv("IDROID_DIRECT_DISPLAY") == "1";
+        if (!nativeGpu && allowDirect && useRelay && QFileInfo(displayRelay).isExecutable()) {
             displaySocket = direct.listen();
             if (displaySocket.isEmpty()) qInfo("iOS panel: native Wayland display unavailable; using copied display");
         }
@@ -473,6 +485,23 @@ private:
 
     QString gpuExecutable() const {
         return nativeGpu ? nativeGpuPath + QStringLiteral("/gpu-host") : gpuPath + QStringLiteral("/libgpuhost.so");
+    }
+
+    // Full Sailfish boots use --scratch, so ikernel skips its normal
+    // MobileGestalt cache invalidation. Match PhoneDisplay.refreshScale.
+    bool prepareScale() {
+        const QString marker = root + QStringLiteral(".sailfish-scale");
+        QFile previous(marker);
+        const QByteArray scale = reduced ? "2" : "3";
+        if (!previous.exists() && !reduced) return true;
+        if (previous.open(QIODevice::ReadOnly) && previous.readAll() == scale) return true;
+        const QFileInfo cache(root + QStringLiteral("/private/var/containers/Shared/SystemGroup/"
+            "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"));
+        const QString base = QFileInfo(root).canonicalFilePath();
+        if (base.isEmpty() || (cache.exists() && (!cache.canonicalFilePath().startsWith(base + '/')
+                                || !QFile::remove(cache.filePath())))) return false;
+        QSaveFile out(marker);
+        return out.open(QIODevice::WriteOnly) && out.write(scale) == scale.size() && out.commit();
     }
 
     void launchGpu() {
@@ -490,6 +519,7 @@ private:
         environment.insert(QStringLiteral("TMPDIR"), gpuWorkDir);
         if (smallWatchGpu) environment.insert(QStringLiteral("M2V_SMALL_FLOOR"), QStringLiteral("1"));
         QStringList arguments{QStringLiteral("-v"), QStringLiteral("--surface-ram"), QStringLiteral("256")};
+        if (reduced) arguments << "--mode" << "780x1688";
         if (watch) arguments << QStringLiteral("--mode") << WatchPanel::mode();
         if (!displaySocket.isEmpty()) {
             environment.insert(QStringLiteral("IDROID_DISPLAY_SOCKET"), QString::fromLatin1(displaySocket));
@@ -633,7 +663,9 @@ private:
     void startGuest() {
         QStringList arguments = {QStringLiteral("--root"), root, QStringLiteral("--scratch"), scratch,
                                  QStringLiteral("--panel-port"), QString::number(port),
-                                 QStringLiteral("--refresh"), QStringLiteral("30")};
+                                 QStringLiteral("--refresh"), QString::number(fast ? 60 : 30)};
+        if (reduced) arguments << "--phone-display" << "780x1688@2";
+        if (phone && qgetenv("IDROID_HOME_CORES") == "1") arguments << "--home-cores";
         QString batteryPath;
         if (runtimeDirectory && runtimeDirectory->isValid()) {
             batteryPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("battery.sock"));
@@ -649,7 +681,7 @@ private:
             if (cameraSocket.isEmpty()) arguments << QStringLiteral("--gpu-not") << QStringLiteral("cameracaptured");
             arguments << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_PRECOMPILED_PIPELINES=1")
                       << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_COMPRESSED_CG_IMAGES=1")
-                      << QStringLiteral("--system-env") << QStringLiteral("RB_DISABLE_GPU=1")
+                      << QStringLiteral("--system-env") << (phone && !nativeGpu && qgetenv("IDROID_RENDERBOX_GPU") == "1" ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1")
                       << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_COMPUTE_BLUR=1")
                       << QStringLiteral("--system-env") << QStringLiteral("CA_DISABLE_BACKDROP_COMPUTE=1");
         } else {
@@ -836,8 +868,8 @@ private:
         if (elapsed < 2000000000) return;
         std::sort(intervals.begin(), intervals.end());
         const size_t p95 = (intervals.size() * 95 + 99) / 100 - 1;
-        qInfo("iOS panel: %s: %zu frames in %.2f s (%.1f fps), P95 interval %.1f ms",
-              path, intervals.size(), elapsed / 1e9, intervals.size() * 1e9 / elapsed, intervals[p95] / 1e6);
+        qInfo("iOS panel: %s: %zu frames in %.2f s (%.1f fps), P95 interval %.1f ms, max %.1f ms",
+              path, intervals.size(), elapsed / 1e9, intervals.size() * 1e9 / elapsed, intervals[p95] / 1e6, intervals.back() / 1e6);
         intervals.clear();
         statsStart = now;
     }
@@ -915,6 +947,7 @@ private:
     }
 
     const bool watch;
+    bool fast = false, reduced = false, phone = false;
     WatchInput watchInput;
     HomeOverlay homeOverlay;
     QBackingStore backingStore;
@@ -1019,9 +1052,14 @@ int main(int argc, char* argv[]) {
             if (enabled) qputenv("IDROID_IAP_IN", "1");
             else qunsetenv("IDROID_IAP_IN");
         }
+        if (setup.selectedDevice() == FirmwareSetup::Phone && setupView.rootObject()) {
+            QSettings settings;
+            settings.setValue("display/fast", setupView.rootObject()->property("fastDisplay"));
+            settings.setValue("display/reduced", setupView.rootObject()->property("lowerResolution"));
+        }
         window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
-        window->start(directory, installed, rendererMode);
+        window->start(directory, installed, rendererMode, setup.selectedDevice() == FirmwareSetup::Phone);
         return true;
     };
     if (options.isSet(device) && openPanel()) return application.exec();
@@ -1032,6 +1070,13 @@ int main(int argc, char* argv[]) {
     setupView.rootContext()->setContextProperty("carPlayHint", localized(
         "For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.",
         "本次启动使用蓝牙和当前 Wi-Fi 网络。首次开启会更新 iOS 显示缓存并保留备份。"));
+    auto* context = setupView.rootContext();
+    context->setContextProperty("fastDefault", QSettings().value("display/fast", true).toBool());
+    context->setContextProperty("lowerDefault", QSettings().value("display/reduced", false).toBool());
+    context->setContextProperty("fastTitle", localized("60 Hz refresh rate", "60 Hz 刷新率"));
+    context->setContextProperty("fastHint", localized("Turn off to use 30 Hz and save power.", "关闭后使用 30 Hz，降低功耗。"));
+    context->setContextProperty("lowerTitle", localized("Lower rendering resolution", "降低渲染分辨率"));
+    context->setContextProperty("lowerHint", localized("Use 780 × 1688 instead of 1170 × 2532. Keeps the same layout.", "从 1170 × 2532 降至 780 × 1688，保持界面布局。"));
     setupView.setTitle(application.applicationDisplayName());
     setupView.setResizeMode(QQuickView::SizeRootObjectToView);
     setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);

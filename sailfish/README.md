@@ -22,7 +22,7 @@ On devices with `droidcamsrc`, the panel exposes the available rear and front ca
 
 While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
 
-The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid beta APK at `5f7b614`. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
+The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid beta APK at `acd809bf`. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
 While iOS is running, expand the floating menu and tap **IPA**. The native Sailfish file picker works like **Import IPSW**. Choose a storage location and select an unencrypted ARM64 `.ipa` file. The app is queued for the current system and processed by the running guest installer. Cancel to return to iOS, or follow the installation status after selecting a file. Registration does not guarantee that the app will launch.
 
@@ -36,7 +36,7 @@ python3 scripts/build-location.py
 mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build
 ```
 
-The scripts use CMake, Go, zlib development files for the target architecture, `aarch64-linux-gnu-gcc`, and `aarch64-linux-gnu-g++`. The GNSS provider can be built with the iOS SDK or with `clang` and `ld64.lld` on Linux. Keep `build/sailfish-gpu/`, `build/sailfish-kernel/ikernel`, and `build/guest-location/idroid-gps.dylib` when staging the SDK build. The launcher starts the GPU host before `launchd` and falls back to CPU rendering if GPU initialization fails. On compatible Wayland compositors it displays the GPU host's Android buffers in an input-transparent subsurface. Touch, display power state and fallback RGBA frames use the existing panel connection.
+The scripts use CMake, Go, zlib development files for the target architecture, `aarch64-linux-gnu-gcc`, and `aarch64-linux-gnu-g++`. The GNSS provider can be built with the iOS SDK or with `clang` and `ld64.lld` on Linux. Keep `build/sailfish-gpu/`, `build/sailfish-kernel/ikernel`, and `build/guest-location/idroid-gps.dylib` when staging the SDK build. The launcher starts the GPU host before `launchd` and falls back to CPU rendering if GPU initialization fails. On phones with Android Vulkan, Auto uses Metal compositing and copies frames over the panel connection. Set `IDROID_DIRECT_DISPLAY=1` for experimental Wayland buffer presentation. This can stall at the first frame on Jolla Phone. Touch, display power state and fallback RGBA frames use the existing panel connection.
 
 For the mainline variant, use WSL `Ubuntu-22.04` (Ubuntu 22.04.3 LTS).
 Prepare the patched upstream `idroid` branches with `scripts/gpu-sources.sh`.
@@ -57,6 +57,8 @@ Include `build/mainline-gpu/dma/` in the SDK staging tree alongside the
 standard build inputs above. `CARGO_TARGET_DIR` can point to an existing Linux
 build cache. The Vulkan package versions describe the bundled runtime; the
 build distribution remains Ubuntu 22.04.
+
+The iPhone setup switches request 60 Hz (otherwise 30 Hz) and optionally reduce rendering from 1170 × 2532 to 780 × 1688 with the same logical layout. Actual frame delivery depends on workload and presentation costs.
 
 For comparisons, `harbour-guest-panel --renderer gpu-copy` keeps GPU rendering and uses the RGBA connection. `--renderer cpu` uses CPU rendering. Run one panel per prepared system. Set `IDROID_DISPLAY_STATS=1` to log the rate and P95 interval of the frames drawn over the copied path or acknowledged by a Wayland frame callback.
 

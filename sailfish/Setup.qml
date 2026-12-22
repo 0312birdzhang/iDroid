@@ -7,6 +7,8 @@ import Sailfish.Silica 1.0
 
 ApplicationWindow {
     id: window
+    property bool fastDisplay: fastDefault
+    property bool lowerResolution: lowerDefault
     property bool carPlayEnabled: carPlayDefault
     visible: true
 
@@ -73,6 +75,26 @@ ApplicationWindow {
                         checked: window.carPlayEnabled
                         automaticCheck: false
                         onClicked: window.carPlayEnabled = !window.carPlayEnabled
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        text: fastTitle
+                        description: fastHint
+                        checked: window.fastDisplay
+                        automaticCheck: false
+                        onClicked: window.fastDisplay = !window.fastDisplay
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        text: lowerTitle
+                        description: lowerHint
+                        checked: window.lowerResolution
+                        automaticCheck: false
+                        onClicked: window.lowerResolution = !window.lowerResolution
                     }
 
                     ProgressBar {

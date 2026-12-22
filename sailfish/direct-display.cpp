@@ -225,6 +225,12 @@ struct DirectDisplay::State {
                     metadata = packet;
                     continue;
                 }
+                if (packet.magic == kDisplayFrame && !bufferId(packet) && !packet.c && !packet.d && fence < 0) {
+                    // Ignore earlier frames whose fences signal after this hide.
+                    committed = received;
+                    clearPicture();
+                    continue;
+                }
                 if (packet.magic == kDisplayFrame && packet.d == uint32_t(fence >= 0) && queue(packet, fence))
                     continue;
             }
@@ -287,8 +293,7 @@ struct DirectDisplay::State {
         buffer.fence = -1;
     }
 
-    void send(uint32_t magic, uint32_t value) {
-        const DisplayPacket packet{magic, value, 0, 0, 0};
+    void send(const DisplayPacket& packet) {
         ssize_t size;
         do size = ::send(link, &packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL);
         while (size < 0 && errno == EINTR);
@@ -311,19 +316,16 @@ struct DirectDisplay::State {
 
     void release(Buffer& buffer) {
         buffer.use = Use::Idle;
-        send(kDisplayReleased, buffer.sequence);
+        send({kDisplayReleased, buffer.sequence, 0, 0, 0});
     }
 
     void updateShowing() {
         if (link < 0 || showing == visible) return;
-        // IDSH=0 lets the producer forget outstanding images. First detach
-        // from Wayland and wait for release and any unshown acquire fences.
-        if (!visible) {
-            for (const auto& entry : buffers)
-                if (entry.second.use != Use::Idle) return;
-        }
+        // v1 retains outstanding images when hidden. Attached buffers are
+        // acknowledged at wl_buffer.release, without a release fence.
         showing = visible;
-        send(kDisplayShowing, showing);
+        send({kDisplayShowing, showing ? 1u : 0u, 0, kDisplayVersion,
+              showing ? 0u : uint32_t(kDisplayShowingHidden)});
     }
 
     void presentReady() {
@@ -443,7 +445,7 @@ struct DirectDisplay::State {
             wl_buffer_destroy(entry.second.object);
         }
         buffers.clear();
-        showing = false;
+        showing = -1;
         sendFailed = false;
         received = committed = 0;
         metadata = {};
@@ -468,7 +470,7 @@ struct DirectDisplay::State {
     int listener = -1;
     int link = -1;
     bool visible = false;
-    bool showing = false;
+    int showing = -1;
     bool active = false;
     bool sendFailed = false;
     uint64_t received = 0, committed = 0;
