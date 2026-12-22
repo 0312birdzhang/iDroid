@@ -5086,7 +5086,7 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
 bool accepting(const std::string& cls) {
   return cls == "AppleMobileFileIntegrity" || cls == "IOKitDiagnostics" || cls == "AppleSEPManager" ||
          cls == "AppleKeyStore" || cls == "IOPMrootDomain" || cls == "IOMobileFramebufferShim" ||
-         cls == "IOHIDSystem";
+         cls == "IOHIDSystem" || cls == "com_apple_filesystems_lifs";
 }
 
 // The layout properties of an IOSurface creation dictionary.
@@ -5201,6 +5201,20 @@ const char* boot_volume_uuid() {
     if (uuid && uuid->t == Value::kString) return uuid->s.c_str();
   }
   return nullptr;
+}
+
+bool apfs_volume(const char* bsd, std::string* name, std::string* uuid) {
+  load();
+  for (const Node& n : g_nodes) {
+    if (n.cls != "AppleAPFSVolume") continue;
+    const Value* b = n.props.get("BSD Name");
+    if (!b || b->t != Value::kString || b->s != bsd) continue;
+    const Value* u = n.props.get("UUID");
+    if (name) *name = n.name;
+    if (uuid) *uuid = u && u->t == Value::kString ? u->s : "";
+    return true;
+  }
+  return false;
 }
 
 uint64_t user_client_trap(const uint64_t* a) {
