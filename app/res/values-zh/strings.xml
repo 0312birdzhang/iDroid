@@ -213,6 +213,8 @@
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>
+    <string name="settings_color_style">动态取色（Monet）</string>
+    <string name="settings_color_style_detail">关闭时使用默认绿色主题，开启后跟随壁纸取色</string>
     <string name="settings_device">设备</string>
     <string name="settings_cat_display">显示与图形</string>
     <string name="settings_cat_controls">导航与输入</string>
