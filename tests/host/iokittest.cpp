@@ -99,11 +99,13 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 }  // namespace trap
 
 static bool g_test_mac = false;
+static bool g_test_tv = false;
 
 namespace identity {
 unsigned display_scale() { return 2; }
 bool mac() { return g_test_mac; }
-bool phone() { return !g_test_mac; }
+bool tv() { return g_test_tv; }
+bool phone() { return !g_test_mac && !g_test_tv; }
 const Identity& get() {
   static Identity i;
   return i;
@@ -2492,12 +2494,12 @@ int main() {
   auto sendSwap = [&](const uint32_t ids[5], const int32_t dst[4], uint32_t mask, uint64_t requested = 0) {
     std::string inband(0x2d0, '\0');
     memcpy(&inband[0], &requested, 8);  // timestamp 1: the presentation time asked for
-    memcpy(&inband[0x98], ids, 20);
+    memcpy(&inband[g_test_tv ? 0xd8 : 0x98], ids, 20);
     if (dst) {
       memcpy(&inband[0x11c], dst, 16);
       memcpy(&inband[0x14c], &mask, 4);
     } else {
-      inband.resize(0xac);  // short state: surface IDs only, no rectangles or mask
+      inband.resize(g_test_tv ? 0xec : 0xac);  // short state: surface IDs only, no rectangles or mask
     }
     std::string req;
     put32(req, 5);  // SwapEnd
@@ -2585,6 +2587,19 @@ int main() {
   expect("eventless SwapEnd pins the queued surface once",
          child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
   g_test_mac = false;
+
+  // The short tvOS 24K312 state ends at 0xec. Its IDs start at 0xd8 even
+  // though it is smaller than the macOS state with the same ID offset.
+  child = fork();
+  if (child == 0) {
+    gpu::available = true;
+    g_test_tv = true;
+    const int start = iosurface::desktop_refs;
+    if (sendSwap(d_ids, nullptr, 0) || iosurface::desktop_refs != start + 1) _exit(1);
+    _exit(0);
+  }
+  expect("tvOS SwapEnd pins the shifted surface",
+         child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
 
   // Eventless swaps queued on show_swaps (e.g. macOS WindowServer with active GPU host)
   // drop superseded older eventless swaps and release their IOSurface holds immediately,

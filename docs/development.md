@@ -6,6 +6,8 @@ Workflows for testing `ikernel`, iterating on a device without rebuilding the AP
 For GPU development boot, GPU tests, frame-rate measurement, and `gpu-host` debugging, see
 [gpu/README.md](../gpu/README.md).
 
+For a one-time Apple TV 4K import and Android remote gestures, see [tvOS](tvos.md).
+
 ## Common commands
 
 ```sh

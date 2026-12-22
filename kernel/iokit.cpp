@@ -3111,11 +3111,10 @@ struct CursorImage {
 };
 CursorImage g_cursor_image;
 
-void update_cursor_layer(const std::string& inband, uint32_t sid) {
+void update_cursor_layer(const std::string& inband, uint32_t sid, size_t delta) {
   const uint32_t panel_w = static_cast<uint32_t>(kPanelWidth);
   const uint32_t panel_h = static_cast<uint32_t>(kPanelHeight);
   int32_t dst[4] = {};
-  const size_t delta = (inband.size() >= 0x830) ? 0x40 : 0;
   if (inband.size() >= 0x11c + delta + sizeof dst)
     memcpy(dst, inband.data() + 0x11c + delta, sizeof dst);
   if (!sid || dst[2] <= 0 || dst[3] <= 0) {
@@ -6191,7 +6190,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           static uint32_t swap_id = 0;
           oscal[0] = ++swap_id;
           home_cores::end();
-        } else if (selector == 5 && inband.size() >= 0xac) {  // SwapEnd(swap state)
+        } else if (selector == 5 && inband.size() >= (identity::tv() ? 0xecu : 0xacu)) {  // SwapEnd(swap state)
           // The thread that gives the swaps renders the compositor's frames: the GPU's host
           // puts it under the frame's performance hint (gpu.h), once.
           static thread_local bool frame_thread = false;
@@ -6221,9 +6220,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
           // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
           // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
-          // On macOS 27.3 (sz >= 0x830), swap id / layer ids / rects / active_mask / event ports
+          // On tvOS 24K312 and macOS 27.3 (sz >= 0x830), swap id / layer ids / rects / active_mask / event ports
           // are shifted by +0x40 relative to 27.2.1 (sz < 0x830).
-          const size_t delta = (inband.size() >= 0x830) ? 0x40 : 0;
+          const size_t delta = (identity::tv() || inband.size() >= 0x830) ? 0x40 : 0;
           // Before them the swap's timestamps, 8 bytes each from 0, as the framework's
           // IOMobileFramebufferSwapSetTimestamps leaves them by their type (1 first): mach
           // continuous times. The first is the presentation time the compositor asks for
@@ -6309,7 +6308,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
           }
-          if (active_mask & kCursorLayer) update_cursor_layer(inband, ids[2]);
+          if (active_mask & kCursorLayer) update_cursor_layer(inband, ids[2], delta);
           if (!mac || swap.surface || Composer::composes(swap) || !swap.waits.empty() || !swap.signals.empty()) {
             swap_end(std::move(swap));
           }

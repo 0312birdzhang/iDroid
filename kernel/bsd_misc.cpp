@@ -167,7 +167,8 @@ PersonaTable* personas() {
     // What a set-up device has before anything asks: the mobile user's personal persona
     // (every process runs in it here) and the system proxy persona launchd looks up.
     shm::Hold h(g_personas->lock);
-    if (g_personas->n == 0) {
+    // tvOS usermanagerd registers all personas itself, including the system one.
+    if (g_personas->n == 0 && !identity::tv()) {
       // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
       // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
       persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,

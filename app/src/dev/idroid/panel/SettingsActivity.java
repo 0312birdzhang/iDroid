@@ -472,7 +472,7 @@ public final class SettingsActivity extends Activity {
     private boolean available(Page p) {
         Device current = Device.current(this);
         switch (p) {
-            case CONTROLS: return current != Device.WATCH;
+            case CONTROLS: return current.ios() || current == Device.MAC;
             case APPS: return current.ios() || current == Device.MAC;
             case HARDWARE: return current.ios() || Build.VERSION.SDK_INT >= 37;
             case MAC_DESKTOP: return current == Device.MAC;
@@ -787,7 +787,7 @@ public final class SettingsActivity extends Activity {
         indexSetting(R.string.settings_advanced,
                 "advanced serial download connection 高级 序列号 下载 连接", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
-        for (Device d : Device.listed()) {
+        for (Device d : Device.available(this)) {
             searchIndex.add(new SearchEntry(d.name, pageCategory(Page.DEVICE),
                     d.system + " " + d.version, "device system 系统 设备 切换 " + d.name + " " + d.system,
                     Page.DEVICE, R.drawable.ic_ui_home_device, grey));
@@ -821,7 +821,7 @@ public final class SettingsActivity extends Activity {
             }
         }
         boolean anyInstalled = false;
-        for (Device d : Device.listed()) anyInstalled |= d.installed(this);
+        for (Device d : Device.available(this)) anyInstalled |= d.installed(this);
         if (anyInstalled) {
             indexSetting(R.string.settings_delete_system,
                     "delete remove storage data 删系统 删除 存储 数据", Page.DEVICE,
@@ -1270,7 +1270,7 @@ public final class SettingsActivity extends Activity {
         title.setText(R.string.settings_device);
         Device current = Device.current(this);
         LinearLayout g = group(null);
-        for (Device d : Device.listed()) {
+        for (Device d : Device.available(this)) {
             boolean now = d == current;
             String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
             row(g, d.name, detail, v -> { if (!now) switchTo(d); });
@@ -1353,7 +1353,7 @@ public final class SettingsActivity extends Activity {
             ui.footer(jbGroup, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         boolean installed = false;
-        for (Device d : Device.listed()) installed |= d.installed(this);
+        for (Device d : Device.available(this)) installed |= d.installed(this);
         if (installed)
             row(group(null), getString(R.string.settings_delete_system), getString(R.string.settings_delete_system_detail),
                     v -> deleteSystem());
@@ -2189,7 +2189,7 @@ public final class SettingsActivity extends Activity {
             return;
         }
         java.util.List<Device> installed = new java.util.ArrayList<>();
-        for (Device d : Device.listed()) if (d.installed(this)) installed.add(d);
+        for (Device d : Device.available(this)) if (d.installed(this)) installed.add(d);
         String[] names = new String[installed.size()];
         for (int i = 0; i < names.length; i++) {
             Device d = installed.get(i);
@@ -2206,7 +2206,8 @@ public final class SettingsActivity extends Activity {
         boolean now = d == Device.current(this);
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
-                .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name)
+                .setMessage((d == Device.TV ? getString(R.string.settings_delete_tv_confirm_detail)
+                        : getString(R.string.settings_delete_system_confirm_detail, d.name))
                         + (now ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.settings_delete_system_delete, (dialog, which) -> {
@@ -2233,7 +2234,7 @@ public final class SettingsActivity extends Activity {
                                 // The app opens again at the guide's firmware step: this device went
                                 // through the steps before it already. A root that could not be moved
                                 // is still there to boot, as after a switch.
-                                android.content.Intent open = d.installed(app)
+                                android.content.Intent open = d == Device.TV || d.installed(app)
                                         ? new android.content.Intent(app, MainActivity.class)
                                         : new android.content.Intent(app, SetupActivity.class).putExtra(SetupActivity.FIRMWARE_STEP, true);
                                 startActivity(open.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
