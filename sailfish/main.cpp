@@ -337,7 +337,9 @@ public:
             if (!dnsError.isEmpty()) qWarning() << "DNS bridge unavailable" << dnsError;
             ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
         }
-        const QString jobError = runFwprep({QStringLiteral("job"), QStringLiteral("-root"), root}, watch ? -1 : 10000);
+        QStringList jobArgs{QStringLiteral("job"), QStringLiteral("-root"), root};
+        if (!watch && qgetenv("IDROID_IAP_IN") == "1") jobArgs << QStringLiteral("-carplay");
+        const QString jobError = runFwprep(jobArgs, watch ? -1 : 10000);
         if (!jobError.isEmpty() && (watch || qgetenv("IDROID_IAP_IN") == "1")) { fail(jobError); return; }
         if (!watch) {
             if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);

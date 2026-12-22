@@ -36,8 +36,8 @@ try:
 
         status, record = request(1)
         assert not status and struct.unpack_from('<II', record) == (0x56444749, 3)
-        assert request(18, 1, 1, 2, 2, 10)[0] == 0xe00002c2
-        assert request(18, 1, 1, 2, 3, 10)[0] == 0xe00002d8
+        assert request(20, 1, 1, 2, 2, 10)[0] == 0xe00002c2
+        assert request(20, 1, 1, 2, 3, 10)[0] == 0xe00002d8
         assert request(13, 1, 1)[0] == 0
 finally:
     host.terminate()
