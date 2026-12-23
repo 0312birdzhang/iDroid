@@ -38,6 +38,8 @@
 #include "sensors.h"
 #include "log.h"
 #include "panel_reader.h"
+#include "panel_frames.h"
+#include <sys/syscall.h>
 #include "pointer_pacer.h"
 #include "pidfd.h"
 #include "shm.h"
@@ -71,6 +73,7 @@ bool peer_is_self(int fd) {
 int listen_unix(const char* path, const char* name, int backlog = 1);
 
 constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
+constexpr uint32_t kBgraFrameMagic = 0x47424449;  // 'IDBG'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kCursorImageMagic = 0x42434449;  // 'IDCB'
 constexpr uint32_t kCursorPosMagic = 0x50434449;  // 'IDCP'
@@ -174,6 +177,10 @@ struct PanelClient {
   int fd;
   bool gone = false;  // its connection ended (under g_lock)
   bool sample_clock = false;  // a client on another clock asked for a time sample
+  bool refresh_picture = false;  // resume even when the guest is idle, under g_lock
+  bool controls_only = false;  // IDNP 2, under g_lock
+  bool shared_frames = false;  // under g_lock
+  bool bgra = false;  // IDNP format preference, under g_lock
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
   bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
   bool wants_color = false;  // opted into 'IDCX' via 'IDCO' (under g_lock)
@@ -352,6 +359,11 @@ void* touch_main(void* arg) {
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
+      client->refresh_picture = client->controls_only && client->host_shown;
+      if (client->refresh_picture) pthread_cond_broadcast(&g_cond);
+      client->controls_only = w[0] == 2;
+      client->shared_frames = w[2] == panel_frames::magic;
+      client->bgra = w[1] == kBgraFrameMagic;
       pthread_mutex_unlock(&g_lock);
       continue;
     } else if (magic == kCursorOptInMagic) {
@@ -402,20 +414,61 @@ uint64_t now_us() {
 
 uint64_t now_ms() { return now_us() / 1000ULL; }
 
-// Reads the picture into `out` as RGBA. Returns a hash of it, or 0 if there is none.
-uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
+// Advertise the mapping once on a UID-checked Unix link. TCP clients never
+// receive descriptors, even when they send the shared-frame preference.
+int create_frames(int fd, panel_frames::Mapping& mapping) {
+  sockaddr_storage addr{};
+  socklen_t len = sizeof(addr);
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) || addr.ss_family != AF_UNIX) return -1;
+  int mem = syscall(SYS_memfd_create, "panel-frames", 1 /* MFD_CLOEXEC */);
+  if (mem >= 0 && (ftruncate(mem, sizeof(panel_frames::Frames)) || !mapping.attach(mem))) {
+    close(mem);
+    return -1;
+  }
+  return mem;
+}
+
+bool send_frames(int fd, int mem) {
+  uint32_t hdr[4] = {panel_frames::magic, sizeof(panel_frames::Frames), 0, 0};
+  iovec io{hdr, sizeof hdr};
+  alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+  msghdr msg{};
+  msg.msg_iov = &io;
+  msg.msg_iovlen = 1;
+  msg.msg_control = control;
+  msg.msg_controllen = sizeof control;
+  auto* c = CMSG_FIRSTHDR(&msg);
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  c->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(c), &mem, sizeof mem);
+  ssize_t n;
+  do { n = sendmsg(fd, &msg, MSG_NOSIGNAL); } while (n < 0 && errno == EINTR);
+  return n > 0 && write_all(fd, reinterpret_cast<uint8_t*>(hdr) + n, sizeof hdr - n);
+}
+
+// Reads the picture into `out` as opaque RGBA or BGRA. Returns a hash of it, or 0 if there is none.
+uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height, bool bgra,
+              panel_frames::Slot*& slot, uint64_t* ready) {
   auto lock = g_scanout_lock.load();
   auto unlock = g_scanout_unlock.load();
   Picture p;
   if (!lock || !unlock || !lock(&p)) return 0;
-  out->resize(static_cast<size_t>(p.width) * p.height * 4);
-  uint8_t* d = out->data();
+  if (ready) *ready = now_us();
+  const size_t bytes = static_cast<size_t>(p.width) * p.height * 4;
+  if (bytes > panel_frames::capacity) slot = nullptr;
+  if (!slot) out->resize(bytes);
+  uint8_t* d = slot ? slot->pixels : out->data();
   constexpr uint64_t kPrime = 0x100000001b3ull;
   uint64_t h0 = 0xcbf29ce484222325ull ^ (static_cast<uint64_t>(p.width) << 32 | p.height);
   uint64_t h1 = 0x9e3779b97f4a7c15ull ^ h0;
   uint64_t h2 = 0xbf58476d1ce4e5b9ull ^ h1;
   uint64_t h3 = 0x94d049bb133111ebull ^ h2;
 #ifdef __aarch64__
+  // Keep the 16 pixel positions independent until the end of the picture.
+  // Pairwise XOR used to cancel identical changes eight pixels apart.
+  const uint32x4_t prime = vdupq_n_u32(16777619u);
+  uint32x4_t sum0{}, sum1{}, sum2{}, sum3{};
   const uint8x16_t kSwiz = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
   const uint8x16_t kAlpha = {0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff};
 #endif
@@ -427,7 +480,7 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
         memcpy(ch, s, sizeof ch);
         for (int c = 0; c < 3; ++c) {
           float v = ch[c];
-          d[c] = v > 0 ? (v >= 1 ? 255 : static_cast<uint8_t>(v * 255 + 0.5f)) : 0;
+          d[bgra ? 2 - c : c] = v > 0 ? (v >= 1 ? 255 : static_cast<uint8_t>(v * 255 + 0.5f)) : 0;
         }
         d[3] = 0xff;
         uint32_t px;
@@ -443,29 +496,35 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
       uint8x16_t v1 = vld1q_u8(s + 16);
       uint8x16_t v2 = vld1q_u8(s + 32);
       uint8x16_t v3 = vld1q_u8(s + 48);
-      vst1q_u8(d, vorrq_u8(vqtbl1q_u8(v0, kSwiz), kAlpha));
-      vst1q_u8(d + 16, vorrq_u8(vqtbl1q_u8(v1, kSwiz), kAlpha));
-      vst1q_u8(d + 32, vorrq_u8(vqtbl1q_u8(v2, kSwiz), kAlpha));
-      vst1q_u8(d + 48, vorrq_u8(vqtbl1q_u8(v3, kSwiz), kAlpha));
-      uint64x2_t q0 = veorq_u64(vreinterpretq_u64_u8(v0), vreinterpretq_u64_u8(v2));
-      uint64x2_t q1 = veorq_u64(vreinterpretq_u64_u8(v1), vreinterpretq_u64_u8(v3));
-      h0 = (h0 ^ vgetq_lane_u64(q0, 0)) * kPrime;
-      h1 = (h1 ^ vgetq_lane_u64(q0, 1)) * kPrime;
-      h2 = (h2 ^ vgetq_lane_u64(q1, 0)) * kPrime;
-      h3 = (h3 ^ vgetq_lane_u64(q1, 1)) * kPrime;
+      vst1q_u8(d, vorrq_u8(bgra ? v0 : vqtbl1q_u8(v0, kSwiz), kAlpha));
+      vst1q_u8(d + 16, vorrq_u8(bgra ? v1 : vqtbl1q_u8(v1, kSwiz), kAlpha));
+      vst1q_u8(d + 32, vorrq_u8(bgra ? v2 : vqtbl1q_u8(v2, kSwiz), kAlpha));
+      vst1q_u8(d + 48, vorrq_u8(bgra ? v3 : vqtbl1q_u8(v3, kSwiz), kAlpha));
+      sum0 = vmlaq_u32(vreinterpretq_u32_u8(v0), sum0, prime);
+      sum1 = vmlaq_u32(vreinterpretq_u32_u8(v1), sum1, prime);
+      sum2 = vmlaq_u32(vreinterpretq_u32_u8(v2), sum2, prime);
+      sum3 = vmlaq_u32(vreinterpretq_u32_u8(v3), sum3, prime);
     }
 #endif
     for (; x < p.width; ++x, s += 4, d += 4) {
       uint32_t px;
       memcpy(&px, s, 4);
       h0 = (h0 ^ px) * kPrime;
-      d[0] = s[2];
+      d[0] = s[bgra ? 0 : 2];
       d[1] = s[1];
-      d[2] = s[0];
+      d[2] = s[bgra ? 2 : 0];
       d[3] = 0xff;
     }
   }
   unlock();
+#ifdef __aarch64__
+  for (auto sum : {sum0, sum1, sum2, sum3}) {
+    h0 = (h0 ^ vgetq_lane_u32(sum, 0)) * kPrime;
+    h1 = (h1 ^ vgetq_lane_u32(sum, 1)) * kPrime;
+    h2 = (h2 ^ vgetq_lane_u32(sum, 2)) * kPrime;
+    h3 = (h3 ^ vgetq_lane_u32(sum, 3)) * kPrime;
+  }
+#endif
   *width = p.width;
   *height = p.height;
   uint64_t hash = h0 ^ (h1 * 0x9e3779b97f4a7c15ull) ^ (h2 * 0xbf58476d1ce4e5b9ull) ^ (h3 * 0x94d049bb133111ebull);
@@ -497,7 +556,11 @@ void* serve_client(void* arg) {
     return nullptr;
   }
   std::vector<uint8_t> out;
+  const bool trace = getenv("IDROID_COPY_TRACE") != nullptr;
   uint64_t sent_hash = 0;
+  panel_frames::Mapping mapping;
+  unsigned back = 1;
+  bool attempted = false;
   ScanPacer pacer;
   int sent_power = -1;
   uint32_t sent_brightness = 0;
@@ -540,11 +603,11 @@ void* serve_client(void* arg) {
       if (gone || power_changed || client.sample_clock || sensor || cursor_img || cursor_pos_changed ||
           color_changed || changed_pad() != kGamepads || changed_led() != kKeyboards) break;
 
-      if (g_changes == seen) {
+      if (g_changes == seen && !client.refresh_picture) {
         pthread_cond_wait(&g_cond, &g_lock);
         continue;
       }
-      if (!client.host_shown && g_changes - seen == g_host_changes - seen_host) {
+      if (client.controls_only || (!client.host_shown && g_changes - seen == g_host_changes - seen_host)) {
         seen = g_changes;
         seen_host = g_host_changes;
         continue;
@@ -560,6 +623,10 @@ void* serve_client(void* arg) {
         until.tv_nsec = static_cast<long>((until.tv_nsec + rem_ns) % 1000000000ULL);
         pthread_cond_timedwait(&g_cond, &g_lock, &until);
         continue;
+      }
+      if (client.refresh_picture) {
+        sent_hash = 0;
+        client.refresh_picture = false;
       }
       scan_cap_fps = cap_fps;
       seen = g_changes;
@@ -642,6 +709,8 @@ void* serve_client(void* arg) {
         p.send_lights = false;
       }
     }
+    const bool shared = client.shared_frames;
+    const bool bgra = client.bgra;
     pthread_mutex_unlock(&g_lock);
     if (gone) break;
     if (hdr[0] && hdr[0] != kCursorImageMagic) {
@@ -655,16 +724,42 @@ void* serve_client(void* arg) {
         break;
       continue;
     }
-    pacer.note_scan(now_us(), scan_cap_fps);
+    const auto start = now_us();
+    pacer.note_scan(start, scan_cap_fps);
     uint32_t w = 0, h = 0;
-    uint64_t hash = scan(&out, &w, &h);
+    if (shared && !attempted) {
+      attempted = true;
+      int mem = create_frames(fd, mapping);
+      if (mem >= 0) {
+        bool ok = send_frames(fd, mem);
+        close(mem);
+        if (!ok) break;
+      }
+    }
+    if (back >= 3) break;  // never trust a slot index returned by another process
+    auto* slot = shared && mapping.frames ? &mapping.frames->slots[back] : nullptr;
+    uint64_t ready = 0;
+    uint64_t hash = scan(&out, &w, &h, bgra, slot, trace ? &ready : nullptr);
+    const auto scanned = trace ? now_us() : 0;
     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
     sent_hash = hash;
-    hdr[0] = kFrameMagic;
+    hdr[0] = bgra ? kBgraFrameMagic : kFrameMagic;
     hdr[1] = w;
     hdr[2] = h;
     hdr[3] = seen;
-    if (!write_all(fd, hdr, sizeof hdr) || !write_all(fd, out.data(), out.size())) break;
+    if (slot) {
+      slot->format = hdr[0];
+      slot->width = w;
+      slot->height = h;
+      slot->sequence = seen;
+      hdr[0] = panel_frames::magic;
+      hdr[1] = 0;
+      if (mapping.frames->publish(back) && !write_all(fd, hdr, sizeof hdr)) break;
+    } else if (!write_all(fd, hdr, sizeof hdr) || !write_all(fd, out.data(), out.size())) break;
+    if (trace) logf("panel-copy seq=%u bgra=%d scan_us=%llu write_us=%llu ready_us=%llu pixels_us=%llu",
+                    seen, int(bgra),
+                    (unsigned long long)(scanned - start), (unsigned long long)(now_us() - scanned),
+                    (unsigned long long)(ready - start), (unsigned long long)(scanned - ready));
   }
   shutdown(fd, SHUT_RDWR);
   pthread_join(reader, nullptr);

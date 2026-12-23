@@ -91,7 +91,15 @@
 //     setting gyroCalibration bit 9 in CompassMotionReport::status only when true);
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
-//     no use for. With u32 0, every picture again;
+//     no use for. With u32 2, skip all pictures (controls only).
+//     With u32 0, resume pictures including a fresh snapshot after mode 2.
+//     An optional 'IDBG' in the next word
+//     accepts opaque BGRA frames tagged 'IDBG' with the same layout as 'IDFB'. Clients
+//     must still accept 'IDFB' (older servers and frames already in flight).
+//     On private Unix connections, word 3 (zero-based) 'IDSH' also accepts a memfd
+//     via SCM_RIGHTS with header [IDSH, sizeof(Frames), 0, 0]. Each subsequent
+//     [IDSH, 0, height, sequence] consumes one pending slot (panel_frames.h).
+//     Use slot metadata, since a newer frame can replace the notified frame;
 //   hardware cursor layer opt-in: u32 'IDCU', u32 enable (1: send 'IDCB'/'IDCP' cursor
 //     packets to this client, 0: omit them), then zeros. Clients that never send 'IDCU'
 //     do not receive cursor packets;

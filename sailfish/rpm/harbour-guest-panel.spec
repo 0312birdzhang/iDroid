@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.11.0
-Release:    4
+Release:    10
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -17,6 +17,7 @@ BuildRequires: pkgconfig(gstreamer-app-1.0)
 BuildRequires: pkgconfig(gstreamer-video-1.0)
 BuildRequires: pkgconfig(wayland-client)
 BuildRequires: pkgconfig(wayland-scanner)
+BuildRequires: pkgconfig(sdl2)
 BuildRequires: qt5-qmake
 Requires:   systemd
 Requires:   sailfishsilica-qt5
@@ -40,6 +41,7 @@ Display and control the prepared system with iDroid.
 %setup -q
 
 %build
+%{__cxx} %{optflags} -std=c++14 -fPIE -pie -Wl,-s -o sdl-panel sailfish/sdl-panel.cpp $(pkg-config --cflags --libs sdl2)
 wayland-scanner client-header sailfish/panel-wayland.xml sailfish/panel-wayland-client.h
 wayland-scanner private-code sailfish/panel-wayland.xml sailfish/panel-wayland-client.c
 %{__cc} %{optflags} -std=gnu11 -fPIE -pie -Wl,-s -o display-relay tools/display-relay.c
@@ -52,6 +54,7 @@ wayland-scanner private-code sailfish/panel-wayland.xml sailfish/panel-wayland-c
 
 %install
 %qmake5_install
+install -D -m755 sdl-panel %{buildroot}%{_libexecdir}/%{name}/sdl-panel
 install -D -m755 display-relay %{buildroot}%{_libexecdir}/%{name}/display-relay
 install -D -m755 build/sailfish-gpu/fwprep %{buildroot}%{_libexecdir}/%{name}/fwprep
 install -D -m755 build/sailfish-kernel/ikernel %{buildroot}%{_libexecdir}/%{name}/ikernel
@@ -91,6 +94,7 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %endif
 
 %files
+%{_libexecdir}/%{name}/sdl-panel
 %if 0%{?_with_mainline:1}
 %{native_dir}
 %endif
@@ -114,6 +118,24 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Wed Dec 23 2026 iOS Panel - 0.11.0-10
+- Vectorize panel frame deduplication and separate scanout timings.
+
+* Wed Dec 23 2026 iOS Panel - 0.11.0-9
+- Share the latest scanout with SDL over a private Unix socket.
+
+* Wed Dec 23 2026 iOS Panel - 0.11.0-8
+- Isolate blocking GeoClue calls from panel input and presentation.
+
+* Wed Dec 23 2026 iOS Panel - 0.11.0-7
+- Pause phone frames on display off and refresh the current picture on resume.
+
+* Wed Dec 23 2026 iOS Panel - 0.11.0-6
+- Add an optional SDL2 GLES phone display with Qt fallback.
+
+* Wed Dec 23 2026 iOS Panel - 0.11.0-5
+- Negotiate opaque BGRA for copied phone frames and add optional frame timing diagnostics.
+
 * Wed Dec 23 2026 iOS Panel - 0.11.0-4
 - Keep Metal rendering and use copied frames by default for iPhone boot stability.
 

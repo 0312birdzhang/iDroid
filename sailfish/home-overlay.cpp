@@ -45,8 +45,8 @@ void HomeOverlay::setEnabled(bool value) {
 }
 
 void HomeOverlay::updateVisibility() {
-    const bool show = enabled && !ipaPickerOpen && panel->isActive() && panel->isVisible()
-        && panel->visibility() != QWindow::Minimized && view.status() == QQuickView::Ready;
+    const bool show = enabled && !ipaPickerOpen && (externalActive || (panel->isActive() && panel->isVisible()
+        && panel->visibility() != QWindow::Minimized)) && view.status() == QQuickView::Ready;
     if (show) {
         view.setScreen(panel->screen());
         view.setGeometry(panel->screen()->geometry());

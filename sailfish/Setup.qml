@@ -9,6 +9,7 @@ ApplicationWindow {
     id: window
     property bool fastDisplay: fastDefault
     property bool lowerResolution: lowerDefault
+    property bool sdlDisplay: sdlDefault
     property bool carPlayEnabled: carPlayDefault
     visible: true
 
@@ -95,6 +96,16 @@ ApplicationWindow {
                         checked: window.lowerResolution
                         automaticCheck: false
                         onClicked: window.lowerResolution = !window.lowerResolution
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        text: sdlTitle
+                        description: sdlHint
+                        checked: window.sdlDisplay
+                        automaticCheck: false
+                        onClicked: window.sdlDisplay = !window.sdlDisplay
                     }
 
                     ProgressBar {

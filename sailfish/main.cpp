@@ -34,6 +34,9 @@
 #include <QQuickItem>
 #include <QQuickView>
 #include <QSaveFile>
+#include <QSocketNotifier>
+#include <sys/prctl.h>
+#include <signal.h>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -60,6 +63,7 @@
 
 namespace {
 
+constexpr quint32 bgraFrameMagic = 0x47424449;  // IDBG, opaque BGRA on little-endian Sailfish
 constexpr quint32 frameMagic = 0x42464449;
 constexpr quint32 powerMagic = 0x57504449;
 constexpr quint32 sensorRateMagic = 0x52534449;
@@ -226,12 +230,23 @@ public:
             packet({keyMagic, 0x0c, 0x40, 1, 0});
             packet({keyMagic, 0x0c, 0x40, 0, 0});
         });
-        if (collectStats) statsClock.start();
+        if (collectStats || traceCopy) statsClock.start();
+        sdl.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        connect(&sdl, &QProcess::readyReadStandardOutput, this, &PanelWindow::readSdl);
+        connect(&sdl, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+            if (e == QProcess::FailedToStart) fallbackSdl();
+        });
+        connect(&sdl, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+                this, [this](int, QProcess::ExitStatus) { readSdl(); fallbackSdl(); });
         socket.setReadBufferSize(1024 * 1024);
         connect(&socket, &QTcpSocket::readyRead, this, &PanelWindow::receive);
         connect(&socket, &QTcpSocket::connected, this, [this] {
             selectPictures();
             hardware.sendRinger();
+            if (useSdl && sdl.state() == QProcess::NotRunning) {
+                sdl.start(QStringLiteral("/usr/libexec/harbour-guest-panel/sdl-panel"), QStringList{QString::number(port), panelSocket});
+                QTimer::singleShot(20000, this, [this] { if (!sdlReady) fallbackSdl(); });
+            }
             updateLocationActivity();
         });
         connect(&socket, &QTcpSocket::disconnected, this, [this] {
@@ -239,6 +254,7 @@ public:
             frame = QImage();
             incoming = QImage();
             headerBytes = pixelBytes = 0;
+            copyPending = false;
             panelOn = true;
             contacts.fill(Contact());
             watchInput.reset();
@@ -246,6 +262,18 @@ public:
             requestUpdate();
         });
         connect(this, &QWindow::activeChanged, this, &PanelWindow::updateLocationActivity);
+        connect(&hardware, &HostHardware::displayAwake, this, [this](bool awake) {
+            if (!phone || displayAwake == awake) return;
+            displayAwake = awake;
+            qInfo("Host display awake=%d", int(awake));
+            if (!awake) releaseContacts();
+            if (useSdl) {
+                if (sdlReady) setSdlActive(sdlFocused);
+            } else {
+                selectPictures();
+                if (awake) requestUpdate();
+            }
+        });
         connect(&hardware, &HostHardware::ringerChanged, this, [this](bool ringing) {
             packet({keyMagic, 0x0b, 0x2e, ringing ? 1u : 0u, 0});
         });
@@ -286,9 +314,10 @@ public:
     }
 
     ~PanelWindow() override {
+        stopSdl();
         renderer = Renderer::Stopped;
         hardware.stop();
-        location.close();
+        stopProcess(location, 500);
         gpuProbe.stop();
         retry.stop();
         stopProcess(guest, 1000);
@@ -303,6 +332,8 @@ public:
 
     void start(const QString& directory, const QString& installed, RenderMode mode, bool isPhone) {
         phone = isPhone;
+        useSdl = phone && (qEnvironmentVariableIsSet("IDROID_SDL") ? qgetenv("IDROID_SDL") == "1"
+                           : QSettings().value("display/sdl", false).toBool());
         fast = phone && (qEnvironmentVariableIsSet("IDROID_60HZ") ? qgetenv("IDROID_60HZ") == "1"
                           : QSettings().value("display/fast", true).toBool());
         reduced = phone && (qEnvironmentVariableIsSet("IDROID_2X") ? qgetenv("IDROID_2X") == "1"
@@ -476,7 +507,7 @@ private:
         // On phones the v1 relay can stall after its first present, before a
         // Wayland callback. Keep Metal compositing but skip relay setup entirely.
         const bool useRelay = !phone || qgetenv("IDROID_DIRECT_DISPLAY") == "1";
-        if (!nativeGpu && allowDirect && useRelay && QFileInfo(displayRelay).isExecutable()) {
+        if (!useSdl && !nativeGpu && allowDirect && useRelay && QFileInfo(displayRelay).isExecutable()) {
             displaySocket = direct.listen();
             if (displaySocket.isEmpty()) qInfo("iOS panel: native Wayland display unavailable; using copied display");
         }
@@ -632,6 +663,7 @@ private:
         cameraSocket = socketPath;
         CameraLink* link = bridge.release();
         link->setVisible(isVisible());
+        connect(&homeOverlay, &HomeOverlay::externalChanged, link, &CameraLink::setVisible);
         qRegisterMetaType<QWindow::Visibility>("QWindow::Visibility");
         connect(this, &QWindow::visibilityChanged, link, [link](QWindow::Visibility state) {
             link->setVisible(state != QWindow::Hidden && state != QWindow::Minimized);
@@ -645,11 +677,19 @@ private:
     void prepareLocation() {
         if (!runtimeDirectory || !runtimeDirectory->isValid() || !QFileInfo(locationProvider).isReadable()) return;
         const QString socketPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("gps.sock"));
-        if (!location.listen(socketPath)) return;
+        // GeoClue can block startUpdates for an entire D-Bus timeout on wake.
+        // Keep the GPS socket and positioning plugin in their own event loop.
+        location.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        location.start(QCoreApplication::applicationFilePath(), QStringList{"--location-service", socketPath});
+        if (!location.waitForReadyRead(3000) || location.readLine() != "ready\n") {
+            qWarning("iOS GPS service unavailable");
+            stopProcess(location, 500);
+            return;
+        }
         const QString error = runFwprep({QStringLiteral("location"), root, locationProvider});
         if (!error.isEmpty()) {
             qWarning("iOS GPS: %s", qPrintable(error));
-            location.close();
+            stopProcess(location, 500);
             return;
         }
         locationSocket = socketPath;
@@ -657,7 +697,13 @@ private:
     }
 
     void updateLocationActivity() {
-        location.setActive(panelOn && isActive() && isExposed() && socket.state() == QAbstractSocket::ConnectedState);
+        if (location.state() != QProcess::Running) return;
+        const bool active = displayAwake && panelOn && (useSdl ? sdlActive : isActive() && isExposed())
+            && socket.state() == QAbstractSocket::ConnectedState;
+        if (active != locationActive) {
+            locationActive = active;
+            location.write(active ? "1" : "0", 1);
+        }
     }
 
     void startGuest() {
@@ -668,6 +714,10 @@ private:
         if (phone && qgetenv("IDROID_HOME_CORES") == "1") arguments << "--home-cores";
         QString batteryPath;
         if (runtimeDirectory && runtimeDirectory->isValid()) {
+            if (useSdl && qgetenv("IDROID_PANEL_SHM") != "0") {
+                panelSocket = QDir(runtimeDirectory->path()).filePath(QStringLiteral("panel.sock"));
+                arguments << QStringLiteral("--panel-socket") << panelSocket;
+            }
             batteryPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("battery.sock"));
             arguments << QStringLiteral("--battery-socket") << batteryPath;
         }
@@ -726,9 +776,11 @@ private:
 
     void fail(const QString& message) {
         homeOverlay.setEnabled(false);
+        stopSdl();
+        showFullScreen();
         renderer = Renderer::Stopped;
         hardware.stop();
-        location.close();
+        stopProcess(location, 500);
         gpuProbe.stop();
         failure = message;
         if (!log.isEmpty()) failure += QStringLiteral("\n\n") + log;
@@ -767,12 +819,14 @@ private:
                     hardware.setSensorInterval(width, height);
                     continue;
                 }
-                if (kind != frameMagic || !width || !height || width > maxPanelSize || height > maxPanelSize) {
+                if ((kind != frameMagic && kind != bgraFrameMagic) || !width || !height || width > maxPanelSize || height > maxPanelSize) {
                     socket.abort();
                     return;
                 }
-                if (buffer.size() == QSize(width, height)) incoming.swap(buffer);
-                else incoming = QImage(width, height, QImage::Format_RGBA8888);
+                if (traceCopy) receiveStart = statsClock.nsecsElapsed();
+                const auto format = kind == bgraFrameMagic ? QImage::Format_RGB32 : QImage::Format_RGBA8888;
+                if (buffer.size() == QSize(width, height) && buffer.format() == format) incoming.swap(buffer);
+                else incoming = QImage(width, height, format);
                 if (incoming.isNull()) {
                     socket.abort();
                     return;
@@ -792,6 +846,11 @@ private:
             incoming = QImage();
             direct.copiedFrame();
             if (!direct.active()) {
+                if (traceCopy) {
+                    received = statsClock.nsecsElapsed();
+                    sequence = qFromLittleEndian<quint32>(header.data() + 12);
+                    qInfo("panel-rx seq=%u read_us=%lld replaced=%d", sequence, (received - receiveStart) / 1000, int(copyPending));
+                }
                 copyPending = true;
                 requestUpdate();
             }
@@ -828,6 +887,7 @@ private:
         direct.update(isExposed() && isVisible() && panelOn && failure.isEmpty(),
                       watch ? layout.screen : bounds.adjusted(8, 8, -8, -8));
         if (!isExposed() || size().isEmpty()) return;
+        const auto start = traceCopy ? statsClock.nsecsElapsed() : 0;
         backingStore.resize(size());
         backingStore.beginPaint(bounds);
         {
@@ -843,7 +903,11 @@ private:
             }
         }
         backingStore.endPaint();
+        const auto painted = traceCopy ? statsClock.nsecsElapsed() : 0;
         backingStore.flush(bounds);
+        if (traceCopy && copyPending && !direct.active() && panelOn)
+            qInfo("panel-draw seq=%u queue_us=%lld paint_us=%lld flush_us=%lld", sequence,
+                  (start - received) / 1000, (painted - start) / 1000, (statsClock.nsecsElapsed() - painted) / 1000);
         if (copyPending && !direct.active() && panelOn) recordFrame("copied frames drawn");
         copyPending = false;
     }
@@ -874,8 +938,70 @@ private:
         statsStart = now;
     }
 
+    void setSdlActive(bool active) {
+        if (!active) releaseContacts();
+        active = active && displayAwake;
+        if (sdlReady && useSdl && sdl.state() == QProcess::Running)
+            sdl.write(active ? "1" : "0", 1);
+        sdlActive = active;
+        homeOverlay.setExternalActive(active);
+        updateLocationActivity();
+    }
+
+    void readSdl() {
+        while (useSdl && sdl.canReadLine()) {
+            const auto line = sdl.readLine().trimmed();
+            if (line == "ready") {
+                releaseContacts();
+                sdlReady = true;
+                if (bootClock.isValid()) {
+                    qInfo() << "First SDL presentation (ms)" << bootClock.elapsed();
+                    bootClock.invalidate();
+                }
+                hide();
+                setSdlActive(sdlFocused);
+            } else if (line == "quit") {
+                useSdl = false;
+                QCoreApplication::quit();
+            } else if (line.startsWith("active ")) {
+                qInfo("SDL %s", line.constData());
+                sdlFocused = line == "active 1";
+                if (sdlReady) setSdlActive(sdlFocused);
+            } else if (sdlActive && line.startsWith("touch ")) {
+                const auto parts = line.split(' ');
+                if (parts.size() != 6) continue;
+                const int phase = parts[2].toInt(), height = parts[5].toInt();
+                if (phase < 0 || phase > 2 || height <= 0) continue;
+                // The child reports coordinates relative to its fitted texture.
+                forwardTouch(parts[1].toInt(), TouchPhase(phase),
+                             QPointF(parts[3].toDouble(), parts[4].toDouble() * height), QRectF(0, 0, 1, height));
+            }
+        }
+    }
+
+    void stopSdl() {
+        if (!useSdl) return;
+        useSdl = false;
+        setSdlActive(false);
+        stopProcess(sdl, 500);
+    }
+
+    void fallbackSdl() {
+        if (!useSdl) return;
+        qWarning("SDL unavailable, returning to Qt display");
+        const bool foreground = sdlActive;
+        stopSdl();
+        // Let Lipstick finish removing the failed fullscreen surface before mapping Qt.
+        QTimer::singleShot(foreground ? 450 : 0, this, [this, foreground] {
+            showFullScreen();
+            if (foreground) requestActivate();
+        });
+        socket.abort(); // Retry with pictures enabled, including the current frame.
+    }
+
     void selectPictures() {
-        packet({noPicturesMagic, direct.active() ? 1u : 0u, 0, 0, 0});
+        const bool bgra = phone && qgetenv("IDROID_PANEL_BGRA") != "0";
+        packet({noPicturesMagic, (useSdl || !displayAwake) ? 2u : direct.active() ? 1u : 0u, bgra ? bgraFrameMagic : 0u, 0, 0});
     }
 
     void packet(const std::array<quint32, 5>& values) {
@@ -896,8 +1022,8 @@ private:
         packet({sensorMagic, sensor, floatBits(x), floatBits(y), floatBits(z)});
     }
 
-    void forwardTouch(int id, TouchPhase phase, const QPointF& position) {
-        const QRectF rect = panelRect();
+    void forwardTouch(int id, TouchPhase phase, const QPointF& position, QRectF rect = {}) {
+        if (rect.isEmpty()) rect = panelRect();
         if (rect.isEmpty() || !failure.isEmpty()) return;
         if (watch) {
             float turn = 0;
@@ -958,9 +1084,12 @@ private:
     QString cameraSocket;
     QString locationSocket;
     HostHardware hardware;
-    LocationLink location;
+    QProcess location;
+    bool locationActive = false;
     RadioLink radio;
     WlanLink wlan;
+    bool useSdl = false, sdlReady = false, sdlActive = false, sdlFocused = false;
+    QProcess sdl;
     QProcess avc;
     QProcess guest;
     QProcess gpuHost;
@@ -993,8 +1122,13 @@ private:
     std::array<Contact, 5> contacts;
     qint64 headerBytes = 0;
     qint64 pixelBytes = 0;
+    QString panelSocket;
     quint16 port = 0;
+    bool displayAwake = true;
     bool panelOn = true;
+    const bool traceCopy = qEnvironmentVariableIsSet("IDROID_COPY_TRACE");
+    qint64 receiveStart = 0, received = 0;
+    quint32 sequence = 0;
     bool copyPending = false;
     bool collectStats = qEnvironmentVariableIsSet("IDROID_DISPLAY_STATS");
     const char* statsPath = nullptr;
@@ -1008,6 +1142,22 @@ private:
 int runAvcService(const char *endpoint);
 
 int main(int argc, char* argv[]) {
+    if (argc == 3 && std::strcmp(argv[1], "--location-service") == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        QCoreApplication app(argc, argv);
+        LocationLink link;
+        if (!link.listen(QString::fromLocal8Bit(argv[2]))) return EXIT_FAILURE;
+        QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
+        QObject::connect(&input, &QSocketNotifier::activated, &app, [&link](int fd) {
+            char states[64];
+            const auto count = read(fd, states, sizeof(states));
+            if (count <= 0) QCoreApplication::quit();
+            else link.setActive(states[count - 1] == '1');
+        });
+        puts("ready");
+        fflush(stdout);
+        return app.exec();
+    }
     if (argc == 3 && std::strcmp(argv[1], "--avc-service") == 0)
         return runAvcService(argv[2]);
     if (argc == 2 && std::strcmp(argv[1], "--launch") == 0) {
@@ -1054,6 +1204,7 @@ int main(int argc, char* argv[]) {
         }
         if (setup.selectedDevice() == FirmwareSetup::Phone && setupView.rootObject()) {
             QSettings settings;
+            settings.setValue("display/sdl", setupView.rootObject()->property("sdlDisplay"));
             settings.setValue("display/fast", setupView.rootObject()->property("fastDisplay"));
             settings.setValue("display/reduced", setupView.rootObject()->property("lowerResolution"));
         }
@@ -1071,6 +1222,10 @@ int main(int argc, char* argv[]) {
         "For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.",
         "本次启动使用蓝牙和当前 Wi-Fi 网络。首次开启会更新 iOS 显示缓存并保留备份。"));
     auto* context = setupView.rootContext();
+    context->setContextProperty("sdlDefault", QSettings().value("display/sdl", false).toBool());
+    context->setContextProperty("sdlTitle", localized("SDL2 display (experimental)", "SDL2 显示（实验性）"));
+    context->setContextProperty("sdlHint", localized("Use OpenGL ES for fullscreen display. Falls back to Qt on startup failure.",
+        "使用 OpenGL ES 全屏显示，启动失败时自动切回 Qt。"));
     context->setContextProperty("fastDefault", QSettings().value("display/fast", true).toBool());
     context->setContextProperty("lowerDefault", QSettings().value("display/reduced", false).toBool());
     context->setContextProperty("fastTitle", localized("60 Hz refresh rate", "60 Hz 刷新率"));

@@ -90,6 +90,7 @@ HostHardware::HostHardware(QObject* parent) : QObject(parent) {
     auto bus = QDBusConnection::systemBus();
     const QString signalPath = QStringLiteral("/com/nokia/mce/signal");
     const QString signalInterface = QStringLiteral("com.nokia.mce.signal");
+    bus.connect(mce, signalPath, signalInterface, QStringLiteral("display_status_ind"), this, SLOT(setDisplayState(QString)));
     bus.connect(mce, signalPath, signalInterface, QStringLiteral("battery_level_ind"), this, SLOT(setBatteryLevel(int)));
     bus.connect(mce, signalPath, signalInterface, QStringLiteral("battery_state_ind"), this, SLOT(setBatteryState(QString)));
     bus.connect(mce, signalPath, signalInterface, QStringLiteral("charger_state_ind"), this, SLOT(setChargerState(QString)));
@@ -133,6 +134,9 @@ void HostHardware::start(const QString& socketPath, bool watch) {
             return QDBusMessage::createMethodCall(mce, QStringLiteral("/com/nokia/mce/request"),
                 QStringLiteral("com.nokia.mce.request"), QString::fromLatin1(method));
         };
+        request(bus, call("get_display_status"), this, [this](const QVariant& value) {
+            if (!displayKnown) setDisplayState(value.toString());
+        });
         request(bus, call("get_battery_level"), this, [this](const QVariant& value) { setBatteryLevel(value.toInt()); });
         request(bus, call("get_battery_state"), this, [this](const QVariant& value) { setBatteryState(value.toString()); });
         request(bus, call("get_charger_state"), this, [this](const QVariant& value) { setChargerState(value.toString()); });
@@ -142,6 +146,12 @@ void HostHardware::start(const QString& socketPath, bool watch) {
         connectBattery();
     }
     refreshProfile();
+}
+
+void HostHardware::setDisplayState(const QString& state) {
+    if (state != "on" && state != "dim" && state != "off") return;
+    displayKnown = true;
+    emit displayAwake(state != "off");
 }
 
 void HostHardware::stop() {

@@ -15,6 +15,7 @@ class HomeOverlay : public QObject {
 public:
     explicit HomeOverlay(QWindow* panel);
     ~HomeOverlay() override;
+    void setExternalActive(bool active) { externalActive = active; updateVisibility(); emit externalChanged(active); }
     void setEnabled(bool enabled);
     Q_INVOKABLE void setButtonRects(const QVariantList& rects);
     Q_INVOKABLE void savePosition(qreal x, qreal y);
@@ -25,6 +26,7 @@ public:
 
 signals:
     void homeRequested();
+    void externalChanged(bool active);
 
 protected:
     bool eventFilter(QObject* object, QEvent* event) override;
@@ -39,5 +41,6 @@ private:
     QString ipaRoot;
     QQuickView* ipaPickerView = nullptr;
     bool ipaPickerOpen = false;
+    bool externalActive = false;
     bool enabled = false;
 };

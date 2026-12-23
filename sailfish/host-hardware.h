@@ -26,9 +26,11 @@ public:
 
 signals:
     void sensorSample(quint32 sensor, float x, float y, float z);
+    void displayAwake(bool awake);
     void ringerChanged(bool ringing);
 
 private slots:
+    void setDisplayState(const QString& state);
     void setBatteryLevel(int percent);
     void setBatteryState(const QString& state);
     void setChargerState(const QString& state);
@@ -44,6 +46,7 @@ private:
     QString powerSupply;
     QString batteryState;
     QString chargerState;
+    bool displayKnown = false;
     int batteryLevel = -1;
     QByteArray batteryReport;
     QLocalSocket batterySocket;
