@@ -44,6 +44,18 @@ void HomeOverlay::setEnabled(bool value) {
     updateVisibility();
 }
 
+void HomeOverlay::setExternalActive(bool active) {
+    const bool returning = active && !externalActive;
+    externalActive = active;
+    // Switching back to SDL from the task switcher can leave the picker
+    // mapped in the background without delivering a close event.
+    if (returning && ipaPickerOpen && !pickerActivation.isActive() && !ipaPickerView->isActive())
+        closeIpaPicker();
+    else
+        updateVisibility();
+    emit externalChanged(active);
+}
+
 void HomeOverlay::updateVisibility() {
     const bool show = enabled && !ipaPickerOpen && (externalActive || (panel->isActive() && panel->isVisible()
         && panel->visibility() != QWindow::Minimized)) && view.status() == QQuickView::Ready;
@@ -88,7 +100,17 @@ void HomeOverlay::ensureIpaPicker() {
     ipaPickerView = new QQuickView();
     ipaPickerView->setTitle(QStringLiteral("Install IPA"));
     ipaPickerView->setFlags(Qt::Window | Qt::FramelessWindowHint);
-    ipaPickerView->setTransientParent(panel);
+    ipaPickerView->installEventFilter(this);
+    pickerActivation.setSingleShot(true);
+    connect(&pickerActivation, &QTimer::timeout, this, [this] {
+        if (!ipaPickerOpen || ipaPickerView->isActive()) return;
+        qWarning("IPA picker failed to gain focus, restoring overlay");
+        closeIpaPicker();
+    });
+    connect(ipaPickerView, &QWindow::activeChanged, this, [this] {
+        qInfo() << "IPA picker active" << ipaPickerView->isActive();
+        if (ipaPickerView->isActive()) pickerActivation.stop();
+    });
     ipaPickerView->setColor(QColor(QStringLiteral("#000000")));
     ipaPickerView->setResizeMode(QQuickView::SizeRootObjectToView);
     ipaPickerView->rootContext()->setContextProperty(QStringLiteral("homeOverlay"), this);
@@ -109,6 +131,10 @@ void HomeOverlay::openIpaPicker() {
     view.hide();
     ipaPickerView->setScreen(panel->screen());
     ipaPickerView->setGeometry(panel->screen()->geometry());
+    // SDL owns a separate Wayland surface. Lipstick cannot activate
+    // a transient of the hidden Qt panel in that mode.
+    ipaPickerView->setTransientParent(panel->isVisible() ? panel : nullptr);
+    pickerActivation.start(3000);
     ipaPickerView->showFullScreen();
     QMetaObject::invokeMethod(ipaPickerView->rootObject(), "beginSelection");
     ipaPickerView->requestActivate();
@@ -116,8 +142,9 @@ void HomeOverlay::openIpaPicker() {
 
 void HomeOverlay::closeIpaPicker() {
     if (!ipaPickerOpen) return;
-    ipaPickerView->hide();
+    pickerActivation.stop();
     ipaPickerOpen = false;
+    ipaPickerView->hide();
     if (panel->isVisible()) panel->requestActivate();
     updateVisibility();
 }
@@ -141,6 +168,11 @@ void HomeOverlay::applyRegions() {
 }
 
 bool HomeOverlay::eventFilter(QObject* object, QEvent* event) {
+    if (object == ipaPickerView && event->type() == QEvent::Close && ipaPickerOpen) {
+        event->ignore();
+        closeIpaPicker();
+        return true;
+    }
     if (object == &view && event->type() == QEvent::PlatformSurface
         && static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
         if (auto* native = QGuiApplication::platformNativeInterface())

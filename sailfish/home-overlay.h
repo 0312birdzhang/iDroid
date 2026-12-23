@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QQuickView>
+#include <QTimer>
 #include <QVariantList>
 #include <QWindow>
 
@@ -15,7 +16,7 @@ class HomeOverlay : public QObject {
 public:
     explicit HomeOverlay(QWindow* panel);
     ~HomeOverlay() override;
-    void setExternalActive(bool active) { externalActive = active; updateVisibility(); emit externalChanged(active); }
+    void setExternalActive(bool active);
     void setEnabled(bool enabled);
     Q_INVOKABLE void setButtonRects(const QVariantList& rects);
     Q_INVOKABLE void savePosition(qreal x, qreal y);
@@ -40,6 +41,7 @@ private:
     QQuickView view;
     QString ipaRoot;
     QQuickView* ipaPickerView = nullptr;
+    QTimer pickerActivation;
     bool ipaPickerOpen = false;
     bool externalActive = false;
     bool enabled = false;

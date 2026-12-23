@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.11.0
-Release:    10
+Release:    11
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -118,6 +118,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Wed Dec 23 2026 iOS Panel - 0.11.0-11
+- Open the IPA picker independently of the hidden Qt panel under SDL and recover overlay focus.
+
 * Wed Dec 23 2026 iOS Panel - 0.11.0-10
 - Vectorize panel frame deduplication and separate scanout timings.
 
