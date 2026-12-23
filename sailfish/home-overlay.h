@@ -21,12 +21,22 @@ public:
     Q_INVOKABLE void setButtonRects(const QVariantList& rects);
     Q_INVOKABLE void savePosition(qreal x, qreal y);
     Q_INVOKABLE void goHome();
+    Q_INVOKABLE bool guestAction(const QString& command);
+    Q_INVOKABLE void refreshNetwork();
+    Q_INVOKABLE void refreshOutputs();
+    Q_INVOKABLE void preferOutput(const QString& name);
+    Q_INVOKABLE bool relaunch(bool restart);
+    void setConnected(bool connected);
     Q_INVOKABLE void openIpaPicker();
     Q_INVOKABLE void closeIpaPicker();
     void setIpaRoot(const QString& root);
 
 signals:
     void homeRequested();
+    void swipeRequested(bool switcher);
+    void networkChanged(const QString& description);
+    void outputsChanged(const QVariantList& outputs);
+    void outputFailed();
     void externalChanged(bool active);
 
 protected:

@@ -42,7 +42,7 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.12.0-1.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.12.0-2.aarch64.rpm
 rpm -qpi "$pkg"
 rpm -qpl "$pkg" | grep -E '/(idroid-installd|fwprep|ikernel|bin/harbour-guest-panel)$'
 sha256sum "$pkg"

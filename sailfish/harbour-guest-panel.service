@@ -5,5 +5,9 @@ Description=iOS Panel
 [Service]
 ExecStart=/usr/bin/harbour-guest-panel
 Environment=QT_QPA_PLATFORM=wayland
+Environment=IDROID_MANAGED=1
+# Drain the whole guest process tree before returning to setup or rebooting.
+RestartForceExitStatus=75
+SuccessExitStatus=75
 KillMode=control-group
 TimeoutStopSec=5s

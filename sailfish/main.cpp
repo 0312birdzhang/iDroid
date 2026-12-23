@@ -16,6 +16,7 @@
 #include <QCryptographicHash>
 #include <QUuid>
 #include <QDir>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QExposeEvent>
 #include <QFile>
@@ -230,6 +231,7 @@ public:
             packet({keyMagic, 0x0c, 0x40, 1, 0});
             packet({keyMagic, 0x0c, 0x40, 0, 0});
         });
+        connect(&homeOverlay, &HomeOverlay::swipeRequested, this, &PanelWindow::swipe);
         if (collectStats || traceCopy) statsClock.start();
         sdl.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         connect(&sdl, &QProcess::readyReadStandardOutput, this, &PanelWindow::readSdl);
@@ -241,6 +243,7 @@ public:
         socket.setReadBufferSize(1024 * 1024);
         connect(&socket, &QTcpSocket::readyRead, this, &PanelWindow::receive);
         connect(&socket, &QTcpSocket::connected, this, [this] {
+            homeOverlay.setConnected(true);
             selectPictures();
             hardware.sendRinger();
             if (useSdl && sdl.state() == QProcess::NotRunning) {
@@ -250,6 +253,8 @@ public:
             updateLocationActivity();
         });
         connect(&socket, &QTcpSocket::disconnected, this, [this] {
+            homeOverlay.setConnected(false);
+            ++swipeGeneration;
             hardware.stopSensors();
             frame = QImage();
             incoming = QImage();
@@ -1062,7 +1067,35 @@ private:
         packet({touchMagic, quint32(slot - contacts.begin()), phase, floatBits(slot->x), floatBits(slot->y)});
     }
 
+    // Match PanelView.backEnd and appSwitcher in normalized panel coordinates.
+    // Both SDL and Qt use the same control socket and contact table.
+    unsigned swipeGeneration = 0;
+    void swipe(bool switcher) {
+        if (!panelOn || !displayAwake || socket.state() != QAbstractSocket::ConnectedState) return;
+        releaseContacts();
+        const unsigned generation = swipeGeneration;
+        const int steps = switcher ? 28 : 4;
+        const int interval = switcher ? 16 : 12;
+        auto send = [this, generation, switcher](TouchPhase phase, float t) {
+            if (generation != swipeGeneration) return;
+            auto& finger = contacts.front();
+            finger.id = phase == Up ? unusedContact : -3;
+            finger.x = switcher ? 0.5f : 0.6f * t;
+            finger.y = switcher ? 0.62f + 0.38f * (1 - t) * (1 - t) : 0.5f;
+            packet({touchMagic, 0, phase, floatBits(finger.x), floatBits(finger.y)});
+        };
+        send(Down, 0);
+        for (int i = 1; i <= steps; ++i) {
+            QTimer::singleShot(i * interval, Qt::PreciseTimer, this, [send, i, steps, switcher] {
+                send(Move, float(i) / steps);
+                if (!switcher && i == steps) send(Up, 1);
+            });
+        }
+        if (switcher) QTimer::singleShot(steps * interval + 300, this, [send] { send(Up, 1); });
+    }
+
     void releaseContacts() {
+        ++swipeGeneration;
         if (watchInput.reset() == WatchInput::PowerUp) packet({keyMagic, 0x0c, 0x30, 0, 0});
         for (size_t index = 0; index < contacts.size(); ++index) {
             auto& contact = contacts[index];
@@ -1213,7 +1246,17 @@ int main(int argc, char* argv[]) {
         window->start(directory, installed, rendererMode, setup.selectedDevice() == FirmwareSetup::Phone);
         return true;
     };
-    if (options.isSet(device) && openPanel()) return application.exec();
+    bool reboot = false;
+    if (qgetenv("IDROID_MANAGED") == "1") {
+        QFile marker(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/harbour-guest-panel.restart");
+        if (marker.open(QIODevice::ReadOnly)) {
+            const auto age = QFileInfo(marker).lastModified().secsTo(QDateTime::currentDateTime());
+            const QByteArray carPlay = marker.read(2);
+            reboot = marker.remove() && age >= 0 && age < 30 && (carPlay == "0" || carPlay == "1");
+            if (reboot) qputenv("IDROID_IAP_IN", carPlay);
+        }
+    }
+    if ((reboot || options.isSet(device)) && openPanel()) return application.exec();
     if (!setup.hostSupported()) qWarning().noquote() << setup.detail();
     // Silica's ApplicationWindow is a QQuickItem and needs a view to show it.
     setupView.rootContext()->setContextProperty("carPlayDefault", qgetenv("IDROID_IAP_IN") == "1");
