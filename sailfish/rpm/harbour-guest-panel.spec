@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.12.0
-Release:    6
+Release:    7
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -114,6 +114,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Fri Dec 25 2026 iOS Panel - 0.12.0-7
+- Allow experimental Linux 4.9 hosts with LSE and retain the PAC control check.
+
 * Fri Dec 25 2026 iOS Panel - 0.12.0-6
 - Ship the Android and native Linux Vulkan backends in one RPM.
 

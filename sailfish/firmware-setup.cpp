@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QSysInfo>
+#include <QVersionNumber>
 #include <QTimer>
 #include <QSettings>
 
@@ -28,16 +29,15 @@ QString gigabytes(qint64 bytes) {
 }
 
 QString checkHost() {
-    // iDroid's kernel requirements, as checked by the upstream Android setup.
     const auto features = getauxval(AT_HWCAP);
     if (!(features & HWCAP_ATOMICS))
         return localized("iDroid requires an ARM64 processor with LSE atomics.", "iDroid 需要支持 LSE 原子指令的 ARM64 处理器。");
     const QString kernel = QSysInfo::kernelVersion();
-    const auto version = kernel.split(QLatin1Char('.'));
-    if (version.size() >= 2 &&
-        (version[0].toInt() < 5 || (version[0].toInt() == 5 && version[1].toInt() < 10)))
-        return localized("iDroid needs Linux 5.10 or newer. This device uses Linux %1.",
-                         "iDroid 需要 Linux 5.10 或更高版本。当前设备使用 Linux %1。").arg(kernel);
+    // Before MAP_FIXED_NOREPLACE, vm::reserve_all still checks the exact mmap
+    // return address. PAC hosts must also pass the key-control probe below.
+    if (QVersionNumber::fromString(kernel) < QVersionNumber(4, 9))
+        return localized("iDroid needs Linux 4.9 or newer. This device uses Linux %1.",
+                         "iDroid 需要 Linux 4.9 或更高版本。当前设备使用 Linux %1。").arg(kernel);
     constexpr int setPAuthKeys = 60;  // PR_PAC_SET_ENABLED_KEYS.
     if ((features & HWCAP_PACA) && prctl(setPAuthKeys, 0UL, 0UL, 0UL, 0UL) != 0)
         return localized("This kernel lacks the required ARM pointer authentication controls.",
