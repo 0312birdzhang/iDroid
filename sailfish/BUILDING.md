@@ -2,7 +2,7 @@
 
 ## 只改面板和 QML
 
-在本机 `D:\code\iDroid` 下打开 PowerShell，执行以下命令打 Jolla Phone 的标准包。
+在本机 `D:\code\iDroid` 下打开 PowerShell，执行以下命令打同时支持 Android 适配设备和主线 Linux 平板的统一包。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File sailfish/build-rpm.ps1
@@ -10,9 +10,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File sailfish/build-rpm.ps1
 
 脚本使用 Ubuntu-22.04 的 `pc` 用户，`stage-rpm.sh` 在 `/home/pc/code` 下新建独立目录并记录到 `build/sailfish-panel/stage.txt`。脚本会处理许可证、desktop、service 和 spec 的换行，使用 WSL root 调用 `/srv/sailfishos/sdks/sfossdk/sdk-chroot -u pc -m all`，加载 `/home/pc/.hadk.env` 后执行 `mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build`。成功后校验摘要并导出到 `build/sailfish-panel/`。暂存目录保留供排查。
 
-该命令复用 `build/` 里的内核、fwprep、GPU 库和 guest 文件。修改这些组件后先执行下一节相应步骤。主线 Linux 平板需要额外暂存 `build/mainline-gpu/dma/`，按 [README](README.md) 的 `--with mainline` 流程构建。
+该命令复用 `build/` 里的内核、fwprep、Android Vulkan 库和 guest 文件。首次打包前按 [README](README.md) 准备两个固定版本的 arm64 deb 包、Rust nightly 和交叉编译器。每次打包会在 WSL 中执行 `build-panel-gpu.sh`，核对 GPU 源码和补丁，增量编译 Linux 后端，并同步同版本头文件。Git 和 Cargo 缓存默认在 `~/.cache/idroid-panel-gpu/`。
 
-从 0.7.1-5 开始，PowerShell 每次调用 `build-gpu-host.ps1` 重编 Android GPU host。默认使用 `D:/android_sdk/ndk/28.2.13676358`，其他位置设置 `$env:ANDROID_NDK` 指向 Windows NDK 根目录。首次构建在 LF 检出的仓库运行 `bash scripts/gpu-sources.sh reims-vgpu`，准备 `work/src/reims-vgpu` 的头文件。先运行下方 `prepare-gpu.py` 准备链接库。生成的 `build/libgpuhost.so` 在 SDK 暂存时覆盖 APK 旧 host，保留 v0.12.0 的 iOS 和 watchOS 两套 wire 3 Metal bundle、Vulkan 库和编译助手。不要跳过 PowerShell 入口直接复用旧暂存目录。修改 `tools/fwprep` 后也需先重建它，旧版本不认识 `cache -screen-only`。
+从 0.7.1-5 开始，PowerShell 每次调用 `build-gpu-host.ps1` 重编 Android GPU host。默认使用 `D:/android_sdk/ndk/28.2.13676358`，其他位置设置 `$env:ANDROID_NDK` 指向 Windows NDK 根目录。默认使用 `build/sailfish-gpu-headers/` 下同步的头文件。先运行下方 `prepare-gpu.py` 准备链接库。生成的 `build/libgpuhost.so` 在 SDK 暂存时覆盖 APK 旧 host，保留 v0.12.0 的 iOS 和 watchOS 两套 wire 3 Metal bundle、Vulkan 库和编译助手。不要跳过 PowerShell 入口直接复用旧暂存目录。修改 `tools/fwprep` 后也需先重建它，旧版本不认识 `cache -screen-only`。
 
 ## 首次准备或更新组件
 
@@ -42,9 +42,9 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.12.0-5.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.12.0-6.aarch64.rpm
 rpm -qpi "$pkg"
-rpm -qpl "$pkg" | grep -E '/(idroid-installd|fwprep|ikernel|bin/harbour-guest-panel)$'
+rpm -qpl "$pkg" | grep -E '/(idroid-installd|fwprep|ikernel|bin/harbour-guest-panel|libgpuhost.so|native-gpu/.*)$'
 sha256sum "$pkg"
 ```
 

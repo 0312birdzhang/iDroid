@@ -5,6 +5,7 @@
 *.patch text eol=lf
 *.diff text eol=lf
 gpu/patches/*/series text eol=lf
+gpu/sources.lock text eol=lf
 Dockerfile text eol=lf
 docker/* text eol=lf
 

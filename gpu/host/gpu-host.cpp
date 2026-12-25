@@ -4233,7 +4233,7 @@ class Host {
       } else {
         const uint64_t request = 1;
         // Best effort. A full eventfd already has a request pending.
-        (void)write(placement_fd_, &request, sizeof request);
+        [[maybe_unused]] const ssize_t written = write(placement_fd_, &request, sizeof request);
       }
     }
     if (actual_ns && period_ns && g_frame_hint)

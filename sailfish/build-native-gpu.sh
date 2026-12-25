@@ -7,7 +7,7 @@ repo=$PWD
 python3 "$repo/sailfish/prepare-native-vulkan.py"
 out=$repo/build/mainline-gpu
 mkdir -p "$out/native" "$out/dma"
-rvg=$repo/work/src/reims-vgpu
+rvg=${IDROID_GPU_SRC:-$repo/work/src}/reims-vgpu
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$out/cargo}"
 export CMAKE_TOOLCHAIN_FILE="$repo/sailfish/native-gpu.cmake"
 cd "$rvg"
@@ -17,6 +17,7 @@ export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
 export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
 export CARGO_BUILD_JOBS="${JOBS:-6}"
 export RVG_COMMITTED_METALLIBS=1
+export IDROID_HEADLESS_PANEL=1
 cargo +nightly-2026-11-03 rustc --release --target aarch64-unknown-linux-gnu -p reims-vgpu-c \
     --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so \
     > "$out/runtime-build.log" 2>&1

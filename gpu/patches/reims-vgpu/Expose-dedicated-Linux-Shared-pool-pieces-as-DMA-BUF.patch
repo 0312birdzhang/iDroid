@@ -14,10 +14,10 @@ Signed-off-by: BirdZhang <0312birdzhang@gmail.com>
  4 files changed, 51 insertions(+)
 
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index cfb172d95221b6f8500b6a9088d5f3c03afab292..083c7356c537b8940d51d4877cee12fc4c2baf9b 100644
+index 2f9c9469d5c905951a103f1af3bc812e4f7b2ea3..f9afa21d00876ba6d3eadd40ea9b780ee0e70b2a 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1573,3 +1573,11 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
+@@ -1712,3 +1712,11 @@ pub unsafe extern "C" fn rvg_graphics_device_heap_texture_size(
  
  #[cfg(test)]
  mod tests;
@@ -30,10 +30,10 @@ index cfb172d95221b6f8500b6a9088d5f3c03afab292..083c7356c537b8940d51d4877cee12fc
 +    reims_vgpu::pool_dma_fd(address).map_or(-1, IntoRawFd::into_raw_fd)
 +}
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index 9fc1a3b8bedf24fa160bb5e2281ddab3508d8488..0e7633a945d59f5ec14126e878c6a47ee00b1088 100644
+index 339ebaa3c4545f296ad078f3222f7613a305c973..bd93af3fa9604f4604e69da1bb15b39a73e0e4b6 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -70,3 +70,6 @@ pub use reims_vgpu_window::{
+@@ -73,3 +73,6 @@ pub use reims_vgpu_window::{
      MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn, WindowCallbacks,
      WindowConfig,
  };
@@ -41,10 +41,10 @@ index 9fc1a3b8bedf24fa160bb5e2281ddab3508d8488..0e7633a945d59f5ec14126e878c6a47e
 +#[cfg(target_os = "linux")]
 +pub use pool::pool_dma_fd;
 diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
-index 5f7f4278c77b2755a5d981e88d8f4683ef20ce97..a4c55c22f801751fa9b294282e5ecaafa76fe230 100644
+index 61b72be9a82c818ab02e70a073b0f8030a211a57..6b41e663b9a07f3037f7475675273ed75f0e4745 100644
 --- a/crates/reims-vgpu/src/pool.rs
 +++ b/crates/reims-vgpu/src/pool.rs
-@@ -1765,3 +1765,6 @@ fn first_fit(range: PoolConfig, pieces: &BTreeMap<u64, Piece>, length: u64) -> O
+@@ -1814,3 +1814,6 @@ fn first_fit(range: PoolConfig, pieces: &BTreeMap<u64, Piece>, length: u64) -> O
  
  #[cfg(test)]
  mod tests;
@@ -52,10 +52,10 @@ index 5f7f4278c77b2755a5d981e88d8f4683ef20ce97..a4c55c22f801751fa9b294282e5ecaaf
 +#[cfg(target_os = "linux")]
 +pub use rt_blocks::pool_dma_fd;
 diff --git a/crates/reims-vgpu/src/pool/rt_blocks.rs b/crates/reims-vgpu/src/pool/rt_blocks.rs
-index 5b2c4de19d97b8a53bdbd3632c3bf0d54c1aa339..0076f4c861b9dae707983eea70afcdbc01e5e905 100644
+index 355eb5e099ce9a736e049e4be6fea0a3cb1cf47f..96a2b9af1f42fce51c1af99de82cb4942b8bb701 100644
 --- a/crates/reims-vgpu/src/pool/rt_blocks.rs
 +++ b/crates/reims-vgpu/src/pool/rt_blocks.rs
-@@ -101,6 +101,20 @@ impl BlockSource for RtBlocks {
+@@ -104,6 +104,20 @@ impl BlockSource for RtBlocks {
          };
          let started = trace::on().then(trace::now);
          let began = reims_vgpu_vulkan::core::long_waits::begin();
@@ -76,7 +76,7 @@ index 5b2c4de19d97b8a53bdbd3632c3bf0d54c1aa339..0076f4c861b9dae707983eea70afcdbc
          let taken = self.device.rt().take_block(rt_class, len);
          began.end("pool-take");
          if let Some(started) = started {
-@@ -129,6 +143,10 @@ impl BlockSource for RtBlocks {
+@@ -136,6 +150,10 @@ impl BlockSource for RtBlocks {
              gpu_address,
              contents: block.contents,
          };
@@ -87,7 +87,7 @@ index 5b2c4de19d97b8a53bdbd3632c3bf0d54c1aa339..0076f4c861b9dae707983eea70afcdbc
          self.known.know(block.clone());
          self.held.lock().insert(info.id, block);
          Ok(info)
-@@ -139,6 +157,10 @@ impl BlockSource for RtBlocks {
+@@ -146,6 +164,10 @@ impl BlockSource for RtBlocks {
      fn release_block(&self, block: BlockId) -> Result<(), BlockError> {
          let handle = self.held.lock().remove(&block);
          let handle = handle.ok_or(BlockError::NotHeld)?;
@@ -98,7 +98,7 @@ index 5b2c4de19d97b8a53bdbd3632c3bf0d54c1aa339..0076f4c861b9dae707983eea70afcdbc
          self.known.forget(handle.id);
          // The source's own device made it, so rt's one refusal, another device's block, cannot
          // be; rt drops the handle all the same.
-@@ -246,6 +268,10 @@ impl Drop for RtBlocks {
+@@ -253,6 +275,10 @@ impl Drop for RtBlocks {
      fn drop(&mut self) {
          let held = std::mem::take(self.held.get_mut());
          for block in held.into_values() {
@@ -109,7 +109,7 @@ index 5b2c4de19d97b8a53bdbd3632c3bf0d54c1aa339..0076f4c861b9dae707983eea70afcdbc
              self.known.forget(block.id);
              let _ = self.device.rt().release_block(block);
          }
-@@ -391,3 +417,14 @@ mod tests {
+@@ -439,3 +465,14 @@ mod tests {
          });
      }
  }

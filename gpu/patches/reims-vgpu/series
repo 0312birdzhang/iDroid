@@ -55,3 +55,5 @@ Android-give-the-Vulkan-platform-a-pipeline-answers-.patch
 test-model-single-sample-2D-render-attachments-in-th.patch
 Fix-XR10-IOSurface-alpha-across-texture-lifetimes.patch
 bundle-include-the-padded-photo-plane-format-in-text.patch
+Expose-dedicated-Linux-Shared-pool-pieces-as-DMA-BUF.patch
+Allow-headless-SDL-builds-for-the-Sailfish-panel.patch

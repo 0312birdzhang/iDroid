@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BirdZhang <0312birdzhang@gmail.com>
+Date: Fri, 25 Dec 2026 13:00:10 +0800
+Subject: [PATCH] Allow headless SDL builds for the Sailfish panel
+
+Upstream-Status: Inappropriate [Sailfish panel integration]
+Signed-off-by: BirdZhang <0312birdzhang@gmail.com>
+---
+ crates/reims-vgpu-window/build.rs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-window/build.rs b/crates/reims-vgpu-window/build.rs
+index f32c884a0c5a51bd91be687f7d92fe157be7aacb..6a20b867b2f85643623b4b3f355fc690e7afbbe3 100644
+--- a/crates/reims-vgpu-window/build.rs
++++ b/crates/reims-vgpu-window/build.rs
+@@ -30,7 +30,14 @@ fn main() -> Result<(), String> {
+     println!("cargo:rerun-if-changed=build.rs");
+     println!("cargo:rerun-if-changed=build/sdl_config.rs");
+     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+-        Ok("linux") => sdl_has_what_the_window_needs(),
++        Ok("linux") => {
++            // Sailfish presents through the panel connection and never opens an SDL window.
++            println!("cargo:rerun-if-env-changed=IDROID_HEADLESS_PANEL");
++            if std::env::var("IDROID_HEADLESS_PANEL").as_deref() == Ok("1") {
++                return Ok(());
++            }
++            sdl_has_what_the_window_needs()
++        }
+         Ok("macos") if std::env::var_os("CARGO_FEATURE_MACOS_SDL").is_some() => link_compiler_rt(),
+         _ => Ok(()),
+     }

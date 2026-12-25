@@ -27,7 +27,7 @@ On devices with `droidcamsrc`, the panel exposes the available rear and front ca
 
 While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
 
-The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid v0.12.0 APK at `84de5983`. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The optional mainline build packages a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
+The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid v0.12.0 APK at `84de5983`. See [the upstream requirements](../README.md#requirements) for processor and kernel support. Devices with an Android adaptation use its Android Vulkan libraries. The same RPM includes a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
 While iOS is running, expand the floating menu and tap **IPA**. The native Sailfish file picker works like **Import IPSW**. Choose a storage location and select an unencrypted ARM64 `.ipa` file. The app is queued for the current system and processed by the running guest installer. Cancel to return to iOS, or follow the installation status after selecting a file. Registration does not guarantee that the app will launch.
 
@@ -38,13 +38,12 @@ python3 sailfish/prepare-gpu.py
 sh sailfish/build-ikernel.sh
 sh sailfish/build-fwprep.sh
 python3 scripts/build-location.py
-mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build
 ```
 
 The scripts use CMake, Go, zlib development files for the target architecture, `aarch64-linux-gnu-gcc`, and `aarch64-linux-gnu-g++`. The GNSS provider can be built with the iOS SDK or with `clang` and `ld64.lld` on Linux. Keep `build/sailfish-gpu/`, `build/sailfish-kernel/ikernel`, and `build/guest-location/idroid-gps.dylib` when staging the SDK build. The launcher starts the GPU host before `launchd` and falls back to CPU rendering if GPU initialization fails. On phones with Android Vulkan, Auto uses Metal compositing and copies frames over the panel connection. Set `IDROID_DIRECT_DISPLAY=1` for experimental Wayland buffer presentation. This can stall at the first frame on Jolla Phone. Touch, display power state and fallback copied frames use the existing panel connection.
 
-For the mainline variant, use WSL `Ubuntu-22.04` (Ubuntu 22.04.3 LTS).
-Prepare the patched upstream `idroid` branches with `scripts/gpu-sources.sh`.
+For both backends, use WSL `Ubuntu-22.04` (Ubuntu 22.04.3 LTS).
+The PowerShell entry point prepares the patched upstream sources and compiles both hosts.
 Place `libvulkan1_1.4.304.0-1_arm64.deb` and
 `mesa-vulkan-drivers_25.2.8-0ubuntu0.24.04.5_arm64.deb` in
 `build/mainline-gpu/packages/`; these are private runtime inputs, including
@@ -53,12 +52,10 @@ SHA-256 values before extracting either package. It does not install them into
 WSL or Sailfish. With Rust nightly `2026-11-03` and the arm64 GNU target installed:
 
 ```sh
-python3 sailfish/prepare-native-vulkan.py
-bash sailfish/build-native-gpu.sh
-mb2 -t SailfishOS-latest-aarch64 -s sailfish/rpm/harbour-guest-panel.spec build -- --with mainline
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File sailfish/build-rpm.ps1
 ```
 
-Include `build/mainline-gpu/dma/` in the SDK staging tree alongside the
+The staging script includes `build/mainline-gpu/dma/` in the SDK staging tree alongside the
 standard build inputs above. `CARGO_TARGET_DIR` can point to an existing Linux
 build cache. The Vulkan package versions describe the bundled runtime; the
 build distribution remains Ubuntu 22.04.

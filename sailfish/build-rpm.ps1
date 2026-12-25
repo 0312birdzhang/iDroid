@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
+    wsl.exe -d Ubuntu-22.04 -u pc -- bash sailfish/build-panel-gpu.sh
+    if ($LASTEXITCODE) { throw 'Native GPU build failed. Check build/mainline-gpu/runtime-build.log' }
     & "$PSScriptRoot/build-gpu-host.ps1"
     wsl.exe -d Ubuntu-22.04 -u pc -- bash sailfish/stage-rpm.sh
     if ($LASTEXITCODE) { throw 'Staging failed' }

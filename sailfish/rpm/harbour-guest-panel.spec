@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.12.0
-Release:    5
+Release:    6
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -82,22 +82,18 @@ install -m644 build/sailfish-gpu/licenses/*.txt %{buildroot}%{_datadir}/licenses
 install -d %{buildroot}%{_datadir}/licenses/%{name}-fwprep
 install -m644 build/sailfish-gpu/fwprep-licenses/*.txt %{buildroot}%{_datadir}/licenses/%{name}-fwprep/
 
-%if 0%{?_with_mainline:1}
 native=%{buildroot}%{native_dir}
 install -d "$native"
 cd build/mainline-gpu/dma
 install -m755 gpu-host reims-vgpu-compile "$native/"
 install -m644 libreims_vgpu.so libvulkan.so.1 libvulkan_freedreno.so "$native/"
-install -m644 *.txt %{buildroot}%{_datadir}/licenses/%{name}-gpu/
+install -m644 libvulkan1.txt mesa-vulkan-drivers.txt %{buildroot}%{_datadir}/licenses/%{name}-gpu/
 cd ../../..
 install -m644 sailfish/freedreno_icd.json "$native/"
-%endif
 
 %files
 %{_libexecdir}/%{name}/sdl-panel
-%if 0%{?_with_mainline:1}
 %{native_dir}
-%endif
 %license LICENSE
 %license %{_datadir}/licenses/%{name}-gpu
 %license %{_datadir}/licenses/%{name}-fwprep
@@ -118,6 +114,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Fri Dec 25 2026 iOS Panel - 0.12.0-6
+- Ship the Android and native Linux Vulkan backends in one RPM.
+
 * Thu Dec 24 2026 iOS Panel - 0.12.0-5
 - Stop the guest process group before switching systems or rebooting.
 

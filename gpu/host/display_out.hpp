@@ -662,8 +662,11 @@ class DisplayOut {
   int panvk_polling_ = 0;
 };
 #else
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include "display_link.h"
+#include "gpu_link.h"
 
 // Native Linux currently uses ikernel's copied panel link. Refuse the Android
 // buffer relay explicitly rather than trying to load Android window libraries.
@@ -677,7 +680,14 @@ class DisplayOut {
   uint32_t width() const { return 0; }
   uint32_t height() const { return 0; }
   bool showing() const { return false; }
-  void note_presented() {}
+  using Shown = idroid::gpulink::Shown;
+  int take_shown(Shown*, int, uint64_t, unsigned) { return 0; }
+  int64_t display_period_ns() const { return 0; }
+  bool wait_until_showing(std::chrono::milliseconds) { return false; }
+  void hide() {}
+  void note_presented(uint32_t, uint64_t = 0) {}
+  void forget_presented(uint32_t) {}
+  void note_drawn(uint32_t) {}
 
  private:
   void (*say_)(const char*, ...);

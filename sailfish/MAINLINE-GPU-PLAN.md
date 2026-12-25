@@ -330,3 +330,19 @@ their pending Shared pool and installation status, while retaining the evidence.
 - User explicitly deferred real-image boot tests. No iPad IPSW download, device
   install, existing iPhone restart, or real-image boot was performed.
 - Package release: 0.6.0-3, mainline variant. macOS remains outside this change.
+
+## 2026-12-25 unified RPM verification
+
+- The standard PowerShell build produced `harbour-guest-panel-0.12.0-6.aarch64.rpm`
+  with both hosts, a private Turnip ICD and the two Vulkan package notices.
+  The GPU sources matched the pinned series. The current upstream runtime
+  already handles optional 8-bit and 16-bit storage on Adreno 6xx.
+- Upgraded nabu on `7.3.6-0-sm8150` from 0.12.0-5. Upload and build SHA-256
+  matched and `rpm -V` reported no changes. Auto started iPhone14,7 at
+  780x1688 and 60 Hz. The SDL panel reported its first presentation at 17.876 s.
+- The native host mapped the packaged Freedreno driver and opened renderD128.
+  MSM GPU engine time reached 71,312,016 ns. A MercuryPosterExtension sample
+  recorded 18 draws and an intents_helper sample recorded three dispatches.
+  Auto kept backboardd on the CPU. No full compositor or Android device test.
+- Some widgets were shed under memory pressure. Stopping the transient test
+  unit timed out. No guest or GPU host process remained after cleanup.

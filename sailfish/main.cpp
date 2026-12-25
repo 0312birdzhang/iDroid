@@ -519,8 +519,7 @@ private:
     void startGpu(const QString& workDir, bool allowDirect) {
         renderer = Renderer::StartingGpu;
         startup = localized("Starting the GPU…", "正在启动 GPU…");
-        nativeGpu = !QFileInfo(QStringLiteral("/system/bin/linker64")).isExecutable()
-                    && QFileInfo(nativeGpuPath + QStringLiteral("/gpu-host")).isExecutable();
+        nativeGpu = !QFileInfo(QStringLiteral("/system/bin/linker64")).isExecutable();
         // On the native backend only, Auto keeps QuartzCore software compositing.
         // The full Metal compositor remains selectable with --renderer gpu-copy.
         appsOnlyGpu = nativeGpu && allowDirect;
