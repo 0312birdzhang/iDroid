@@ -11,11 +11,38 @@
 #define VK_CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
     fprintf(stderr, "%s: VkResult %d\n", #call, r); exit(1); } } while (0)
 
+// Compare a pool slice with the same bytes addressed through a full mapping.
+static int check_offsets(int fd, size_t bytes, volatile uint32_t *base) {
+    const size_t offsets[] = {0, 128 * 1024, 512 * 1024};
+    const size_t window = 64 * 1024;
+    volatile uint32_t *whole = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (whole == MAP_FAILED) { perror("full mmap"); return 1; }
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        size_t index = offsets[i] / sizeof(*base);
+        uint32_t expected = 11 * (i + 1);
+        base[0] = 11;
+        base[index] = expected;
+        volatile uint32_t *part = mmap(NULL, window, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offsets[i]);
+        if (part == MAP_FAILED) { perror("slice mmap"); failed = 1; continue; }
+        uint32_t full = whole[index], partial = part[0];
+        part[0] = 99;
+        uint32_t first = base[0], target = base[index];
+        printf("offset=%zu expected=%u partial=%u full=%u after write: base=%u target=%u\n",
+               offsets[i], expected, partial, full, first, target);
+        if (partial != expected || full != expected || target != 99 || (index && first != 11)) failed = 1;
+        munmap((void *)part, window);
+    }
+    munmap((void *)whole, bytes);
+    return failed;
+}
+
 int main(int argc, char **argv) {
-    int shared = argc == 3 && strcmp(argv[2], "--dma-buf") == 0;
+    int offsets = argc == 2 && strcmp(argv[1], "--dma-buf-offsets") == 0;
+    int shared = offsets || (argc == 3 && strcmp(argv[2], "--dma-buf") == 0);
     int address_test = shared || (argc == 3 && strcmp(argv[2], "--address") == 0);
     if (argc != 2 && !address_test) {
-        fprintf(stderr, "usage: %s compute.spv [--address|--dma-buf]\n", argv[0]); return 2;
+        fprintf(stderr, "usage: %s compute.spv [--address|--dma-buf] | --dma-buf-offsets\n", argv[0]); return 2;
     }
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "idroid-native-probe", .apiVersion = VK_API_VERSION_1_2 };
@@ -89,7 +116,7 @@ int main(int argc, char **argv) {
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
     // Address mode: two 64-bit pointers, then 256 source and 256 result words.
-    const VkDeviceSize bytes = (address_test ? 4 + 512 : 256) * sizeof(uint32_t);
+    const VkDeviceSize bytes = offsets ? 16 * 1024 * 1024 : (address_test ? 4 + 512 : 256) * sizeof(uint32_t);
     VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = bytes, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             (address_test ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0) };
@@ -129,6 +156,16 @@ int main(int argc, char **argv) {
         VkMemoryGetFdInfoKHR info = { .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
             .memory = memory, .handleType = handle };
         VK_CHECK(get_fd(device, &info, &fd));
+    }
+    if (offsets) {
+        int failed = check_offsets(fd, bytes, mapped);
+        close(fd);
+        vkUnmapMemory(device, memory);
+        vkDestroyBuffer(device, buffer, NULL);
+        vkFreeMemory(device, memory, NULL);
+        vkDestroyDevice(device, NULL);
+        vkDestroyInstance(instance, NULL);
+        return failed;
     }
     memset(mapped, 0, bytes);
     if (address_test) {
