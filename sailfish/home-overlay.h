@@ -33,7 +33,7 @@ public:
 
 signals:
     void homeRequested();
-    void swipeRequested(bool switcher);
+    void swipeRequested(const QString& action);
     void networkChanged(const QString& description);
     void outputsChanged(const QVariantList& outputs);
     void outputFailed();

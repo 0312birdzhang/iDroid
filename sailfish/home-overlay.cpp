@@ -111,11 +111,13 @@ void HomeOverlay::setConnected(bool connected) {
 }
 
 bool HomeOverlay::guestAction(const QString& command) {
-    if (command == "back" || command == "switcher") {
-        emit swipeRequested(command == "switcher");
+    // On 24B156 both AX center requests can report failure, even when
+    // Control Center opens. Use the guest's native top-edge gestures.
+    if (command == "back" || command == "switcher" || command == "C" || command == "N") {
+        emit swipeRequested(command);
         return true;
     }
-    if (ipaRoot.isEmpty() || command.size() != 1 || !QStringLiteral("ECNWL").contains(command)) return false;
+    if (ipaRoot.isEmpty() || command.size() != 1 || !QStringLiteral("EWL").contains(command)) return false;
     const char byte = command.at(0).toLatin1();
     const auto path = QFile::encodeName(QFileInfo(ipaRoot).dir().filePath("quick-actions.fifo"));
     // Open only the installer's private FIFO. Never wait for a reader during boot.

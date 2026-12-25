@@ -155,6 +155,30 @@ void stopProcess(QProcess& process, int timeout) {
     }
 }
 
+class GuestProcess final : public QProcess {
+public:
+    void stop() {
+        // Terminating launchd alone leaves forked guests behind until systemd's
+        // stop timeout. Only signal the private session started by this child.
+        const pid_t leader = processId();
+        if (state() != Running || leader <= 1 || ::getsid(leader) != leader ||
+            ::kill(-leader, SIGTERM) != 0) {
+            stopProcess(*this, 1000);
+            return;
+        }
+        // Keep launchd unreaped during the grace period so its PID (and thus
+        // the process group ID) cannot be reused before the last signal.
+        QThread::msleep(1000);
+        ::kill(-leader, SIGKILL);
+        waitForFinished(1000);
+    }
+
+protected:
+    void setupChildProcess() override {
+        ::setsid();
+    }
+};
+
 QString runFwprep(const QStringList& arguments, int timeout = 10000) {
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
@@ -325,7 +349,7 @@ public:
         stopProcess(location, 500);
         gpuProbe.stop();
         retry.stop();
-        stopProcess(guest, 1000);
+        guest.stop();
         stopProcess(avc, 500);
         radio.stop();
         wlan.stop();
@@ -791,7 +815,7 @@ private:
         if (!log.isEmpty()) failure += QStringLiteral("\n\n") + log;
         retry.stop();
         socket.abort();
-        stopProcess(guest, 1000);
+        guest.stop();
         stopProcess(avc, 500);
         radio.stop();
         wlan.stop();
@@ -1070,18 +1094,29 @@ private:
     // Match PanelView.backEnd and appSwitcher in normalized panel coordinates.
     // Both SDL and Qt use the same control socket and contact table.
     unsigned swipeGeneration = 0;
-    void swipe(bool switcher) {
+    void swipe(const QString& action) {
         if (!panelOn || !displayAwake || socket.state() != QAbstractSocket::ConnectedState) return;
         releaseContacts();
         const unsigned generation = swipeGeneration;
-        const int steps = switcher ? 28 : 4;
-        const int interval = switcher ? 16 : 12;
-        auto send = [this, generation, switcher](TouchPhase phase, float t) {
+        const bool switcher = action == "switcher";
+        const bool pullDown = action == "C" || action == "N";
+        const float startX = action == "C" ? 0.88f : 0.12f;
+        const int steps = switcher ? 28 : pullDown ? 18 : 4;
+        const int interval = switcher || pullDown ? 16 : 12;
+        auto send = [this, generation, switcher, pullDown, startX](TouchPhase phase, float t) {
             if (generation != swipeGeneration) return;
             auto& finger = contacts.front();
             finger.id = phase == Up ? unusedContact : -3;
-            finger.x = switcher ? 0.5f : 0.6f * t;
-            finger.y = switcher ? 0.62f + 0.38f * (1 - t) * (1 - t) : 0.5f;
+            if (pullDown) {
+                finger.x = startX;
+                finger.y = 0.44f * t;
+            } else if (switcher) {
+                finger.x = 0.5f;
+                finger.y = 0.62f + 0.38f * (1 - t) * (1 - t);
+            } else {
+                finger.x = 0.6f * t;
+                finger.y = 0.5f;
+            }
             packet({touchMagic, 0, phase, floatBits(finger.x), floatBits(finger.y)});
         };
         send(Down, 0);
@@ -1124,7 +1159,7 @@ private:
     bool useSdl = false, sdlReady = false, sdlActive = false, sdlFocused = false;
     QProcess sdl;
     QProcess avc;
-    QProcess guest;
+    GuestProcess guest;
     QProcess gpuHost;
     QTimer retry;
     QTimer gpuProbe;
