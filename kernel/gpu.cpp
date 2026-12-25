@@ -27,6 +27,7 @@
 #include "fileport.h"
 #include "gpu_link.h"
 #include "gpu_fds.h"
+#include "gpu_pool.h"
 #include "iosurface.h"
 #include "log.h"
 #include "memobj.h"
@@ -293,13 +294,7 @@ std::vector<int> g_connecting;
 std::mutex g_connect_lock;
 uint32_t g_generation = 0;        // bumped at the client's end: a connection of before is stale
 std::map<uint64_t, uint64_t> g_blocks;  // region offset -> bytes, mapped in the window
-struct PoolMapping { uint64_t address, length; };
-std::map<uint64_t, PoolMapping> g_pool;
-
-void release_pool() {
-  for (const auto& item : g_pool) vm::release(item.second.address, item.second.length);
-  g_pool.clear();
-}
+PoolMappings g_pool;
 
 int g_opens = 0;  // the 'RGFX' connections this process holds
 
@@ -706,12 +701,7 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
     {
       std::lock_guard<std::mutex> hold(g_lock);
       if (generation == g_generation && in.size() == 1 && out.empty()) {
-        auto it = g_pool.find(in[0]);
-        if (it != g_pool.end()) {
-          vm::release(it->second.address, it->second.length);
-          g_pool.erase(it);
-          found = true;
-        }
+        found = g_pool.give(in[0]);
       }
     }
     if (!found) {
@@ -729,14 +719,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
       std::lock_guard<std::mutex> hold(g_lock);
       if (generation == g_generation && piece >= 0 && out.size() >= 3 && in.size() == 1 &&
           rp.out[2] >= in[0] && rp.out[2] && rp.out[2] <= (1ull << 32) &&
-          !(rp.out[2] % 65536) && !g_pool.count(rp.out[1])) {
-        address = vm::allocate(rp.out[2]);
-        if (address && mmap(reinterpret_cast<void*>(address), rp.out[2], PROT_READ | PROT_WRITE,
-                            MAP_SHARED | MAP_FIXED, piece, rp.map_offset) == MAP_FAILED) {
-          vm::release(address, rp.out[2]);
-          address = 0;
-        }
-        if (address) g_pool[rp.out[1]] = {address, rp.out[2]};
+          !(rp.out[2] % 65536)) {
+        address = g_pool.take(piece, rp.out[1], rp.map_offset, rp.out[2]);
       }
     }
     if (!address) {
@@ -971,7 +955,7 @@ void close(uint32_t type) {
   if (!g_host.empty()) {
     // The process's connections share its one client at the host, which the last ends.
     if (g_opens > 0) return;
-    release_pool();
+    g_pool.release_all();
     end_client();
     if (g_window) vm::release(g_window, g_record.region_size);
     g_window = 0;
@@ -992,7 +976,7 @@ void reset() {
   }
   std::lock_guard<std::mutex> hold(g_lock);
   g_opens = 0;
-  g_pool.clear();
+  g_pool.forget_after_vm_reset();
   g_window = 0;  // vm::reset dropped it
   if (!g_host.empty()) {
     end_client();
@@ -1045,7 +1029,7 @@ void reset_after_fork() {
     g_region_fd = -1;
     g_client = g_key = 0;
     g_blocks.clear();
-    release_pool();
+    g_pool.release_all();
   }
   if (g_window) vm::release(g_window, g_record.region_size);
   g_window = 0;
