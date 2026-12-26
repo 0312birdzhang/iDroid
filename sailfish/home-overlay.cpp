@@ -24,7 +24,7 @@
 #include <wayland-client.h>
 
 HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
-    view.setTitle(QStringLiteral("iOS Panel Home"));
+    view.setTitle(QStringLiteral("iFish Home"));
     view.setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
     view.setColor(Qt::transparent);
     view.setResizeMode(QQuickView::SizeRootObjectToView);

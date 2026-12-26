@@ -1,4 +1,4 @@
-# Sailfish iOS Panel
+# iFish for Sailfish OS
 
 While iOS or iPadOS is in front, drag the floating button to move it, hold it for Home, or tap it for quick actions. The panel remembers the position. Tap outside to dismiss. The notification-layer window and restricted input region follow the design in [RooTheater-SailfishOS commit 1e1afa7](https://github.com/0312birdzhang/RooTheater-SailfishOS/commit/1e1afa71128b880aa3658ff5a0cd593f2fd0ca1c).
 
@@ -7,7 +7,7 @@ While iOS or iPadOS is in front, drag the floating button to move it, hold it fo
 - In sessions launched from the app icon, confirm Systems to stop the current guest and return to setup, or hold Restart for 1.5 seconds to reboot the guest. Release early, leave the button or dismiss the menu to cancel. Save work first. Both commands use the user service to stop the old guest processes before the next boot. They are disabled for standalone command-line sessions.
 - Run the UI tests with `qmltestrunner -input sailfish/tests/tst_overlay.qml` on Sailfish with Qt Quick Test. They exercise the QML with a simulated backend and leave guest settings alone.
 
-Install the aarch64 RPM and open **iOS Panel** from the launcher. Choose **iPhone 14 / iOS**, **iPad mini 6 / iPadOS**, or **Apple Watch Series 9 / watchOS** in the setup window, then download, import, or start the selected system. The last selected model is remembered. **Download and start** fetches the selected 27.2.1 (24B156) or watchOS 27.2 (24S118) IPSW from Apple. iPadOS preparation and launch wiring are implemented, while watchOS is experimental. The iPhone download is about 11.4 GB, iPad about 11.1 GB, and Watch about 5.6 GB. Setup needs about 51 GB for iPhone or iPad, and 25 GB for Watch. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
+Install the aarch64 RPM and open **iFish** from the launcher. Choose **iPhone 14 / iOS**, **iPad mini 6 / iPadOS**, or **Apple Watch Series 9 / watchOS** in the setup window, then download, import, or start the selected system. The last selected model is remembered. **Download and start** fetches the selected 27.2.1 (24B156) or watchOS 27.2 (24S118) IPSW from Apple. iPadOS preparation and launch wiring are implemented, while watchOS is experimental. The iPhone download is about 11.4 GB, iPad about 11.1 GB, and Watch about 5.6 GB. Setup needs about 51 GB for iPhone or iPad, and 25 GB for Watch. The setup window keeps the display awake during the transfer. A paused or interrupted download resumes on the next attempt.
 
 Use **Import IPSW** to select an existing restore file for the same version and model. The app reads the selected archive in place and needs about 39 GB of free space for iPhone or iPad, or 19 GB for Watch. Both paths verify the IPSW, prepare the system, and open the panel. The first iOS boot can take several minutes while it initializes its apps.
 

@@ -46,7 +46,7 @@ struct Display {
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
         SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");
         if (SDL_Init(SDL_INIT_VIDEO) < 0) return false;
-        window = SDL_CreateWindow("iOS Panel", 0, 0, 780, 1688,
+        window = SDL_CreateWindow("iFish", 0, 0, 780, 1688,
             SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
         if (!window) return false;
         renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);

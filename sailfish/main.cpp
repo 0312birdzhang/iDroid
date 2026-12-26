@@ -1264,7 +1264,7 @@ int main(int argc, char* argv[]) {
     }
     QGuiApplication application(argc, argv);
     application.setApplicationName(QStringLiteral("harbour-guest-panel"));
-    application.setApplicationDisplayName(localized("iOS Panel", "iOS 面板"));
+    application.setApplicationDisplayName(QStringLiteral("iFish"));
     QCommandLineParser options;
     options.addHelpOption();
     const QCommandLineOption firmware(QStringLiteral("firmware-dir"), QStringLiteral("Directory for the IPSW and prepared system."),

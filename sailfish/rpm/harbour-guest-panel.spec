@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.12.0
-Release:    11
-Summary:    Sailfish OS window for the iDroid panel protocol
+Release:    12
+Summary:    iFish - iDroid client for Sailfish OS
 License:    GPLv3+
 URL:        https://idroid.run/
 Source0:    %{name}-%{version}.tar.bz2
@@ -118,6 +118,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Sat Dec 26 2026 iFish - 0.12.0-12
+- Rename the Sailfish application to iFish and restore apps-only Turnip rendering.
+
 * Sat Dec 26 2026 iOS Panel - 0.12.0-11
 - Try full watch compositing on private Turnip before the apps-only fallback.
 
