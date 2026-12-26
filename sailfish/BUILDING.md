@@ -52,6 +52,13 @@ sha256sum "$pkg"
 
 ## 验证手表面板
 
+在不支持 Arm DotProd 的设备上，ikernel 遇到 UDOT 或 SDOT 时会执行软件兼容路径。以下测试覆盖 watchOS 启动时用到的两条指令、索引形式、累加溢出和寄存器重叠。
+
+```bash
+g++ -std=c++20 -fsanitize=undefined sailfish/tests/dotprod.cpp -o build/test-dotprod
+build/test-dotprod
+```
+
 在 WSL 中运行以下命令，检查横竖屏布局、表冠点击与滚动、侧键按下及取消释放。`tools/fwprep` 的测试覆盖手表固件参数和安装目录隔离。真机启动和表盘显示需要另外验证。
 
 ```bash

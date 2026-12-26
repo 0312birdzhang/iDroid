@@ -18,6 +18,7 @@
 #include <cstring>
 #include <new>
 
+#include "dotprod.h"
 #include "loader.h"
 #include "lock.h"
 #include "log.h"
@@ -29,7 +30,7 @@
 namespace idroid::isa_compat {
 namespace {
 
-bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc, g_rcpc2, g_sha3, g_dit, g_sb, g_frintts;
+bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc, g_rcpc2, g_sha3, g_dotprod, g_dit, g_sb, g_frintts;
 std::atomic<bool> g_cntpct{false};
 bool g_pacga_stubs = true;
 bool g_soft_pacga = false;
@@ -377,6 +378,7 @@ void init() {
   g_rcpc = !(hwcap & HWCAP_LRCPC);
   g_rcpc2 = !(hwcap & HWCAP_ILRCPC);
   g_sha3 = !(hwcap & HWCAP_SHA3);
+  g_dotprod = !(hwcap & HWCAP_ASIMDDP);
   g_dit = !(hwcap & HWCAP_DIT);
   g_sb = !(hwcap & HWCAP_SB);
   g_frintts = !(getauxval(AT_HWCAP2) & HWCAP2_FRINT);
@@ -384,11 +386,12 @@ void init() {
   if (getrandom(g_generic_key.data(), sizeof g_generic_key, 0) != sizeof g_generic_key)
     fatal("cannot initialize software PACGA key");
   if (g_jscvt || g_address_pac || g_generic_pac || g_rcpc || g_rcpc2 || g_sha3 || g_dit || g_sb ||
-      g_frintts)
-    ILOG(kLoad, "software ARM64 instructions:%s%s%s%s%s%s%s%s%s", g_jscvt ? " JSCVT" : "",
+      g_frintts || g_dotprod)
+    ILOG(kLoad, "software ARM64 instructions:%s%s%s%s%s%s%s%s%s%s", g_jscvt ? " JSCVT" : "",
          g_address_pac ? " address PAuth" : "", g_generic_pac ? " PACGA" : "",
          g_rcpc ? " RCpc" : "", g_rcpc2 ? " RCpc2" : "", g_sha3 ? " SHA3" : "",
-         g_dit ? " DIT" : "", g_sb ? " SB" : "", g_frintts ? " FRINTTS" : "");
+         g_dotprod ? " DotProd" : "", g_dit ? " DIT" : "", g_sb ? " SB" : "",
+         g_frintts ? " FRINTTS" : "");
 }
 
 // The host lets a guest read these counters only where its kernel enables them at EL0 (CNTKCTL_EL1),
@@ -476,6 +479,13 @@ bool emulate(ucontext_t* uc) {
   }
   if (g_frintts && (insn & 0xffbe7c00u) == 0x1e284000u)  // FRINT{32,64}{Z,X} Sd/Dd
     return frintts(m, insn);
+  if (g_dotprod && (insn & 0x9e000000u) == 0x0e000000u) {
+    auto* fp = fp_context(m);
+    if (fp && dotprod(insn, fp->vregs)) {
+      m.pc += 4;
+      return true;
+    }
+  }
   if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc && !g_rcpc2 && !g_sha3) return false;
   if (plain_forms::plain_form(insn, lacks()) && rewrite_page(m.pc)) return true;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
