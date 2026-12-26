@@ -80,6 +80,7 @@ constexpr int unusedContact = -2;
 
 enum TouchPhase : quint32 { Down, Move, Up, Cancel };
 enum class Renderer { Stopped, StartingGpu, Gpu, Cpu };
+enum class GpuAttempt { Full, Small, Adapt, Turnip };
 enum class RenderMode { Auto, GpuCopy, Cpu };
 
 const QString gpuPath = QStringLiteral("/usr/libexec/droid-hybris/system/bin/harbour-guest-panel");
@@ -343,6 +344,10 @@ public:
     }
 
     ~PanelWindow() override {
+        // The socket outlives the frame images and hardware. Its destructor can
+        // emit disconnected() and run the reset handler on destroyed members.
+        socket.disconnect(this);
+        socket.abort();
         stopSdl();
         renderer = Renderer::Stopped;
         hardware.stop();
@@ -532,6 +537,8 @@ private:
             return;
         }
         gpuWorkDir = workDir;
+        gpuAttempt = GpuAttempt::Full;
+        QFile(gpuLog).open(QIODevice::WriteOnly | QIODevice::Truncate);
         // On phones the v1 relay can stall after its first present, before a
         // Wayland callback. Keep Metal compositing but skip relay setup entirely.
         const bool useRelay = !phone || qgetenv("IDROID_DIRECT_DISPLAY") == "1";
@@ -572,12 +579,22 @@ private:
             environment.insert(QStringLiteral("VK_ICD_FILENAMES"), nativeGpuPath + QStringLiteral("/freedreno_icd.json"));
             environment.insert(QStringLiteral("IDROID_POOL_DMA_BUF"), QStringLiteral("1"));
         } else {
-            environment.insert(QStringLiteral("LD_LIBRARY_PATH"), gpuPath);
+            // Outside /system/bin, Halium's linker can omit both APEX ICU and the HAL directory.
+            QStringList paths{gpuPath};
+            // Halium loads the HAL by basename. Only this host process sees the private KGSL driver.
+            if (gpuAttempt == GpuAttempt::Turnip) paths.prepend(gpuPath + QStringLiteral("/turnip"));
+            if (QFileInfo::exists(QStringLiteral("/apex/com.android.i18n/lib64/libandroidicu.so")))
+                paths << QStringLiteral("/apex/com.android.i18n/lib64");
+            if (QDir(QStringLiteral("/vendor/lib64/hw")).exists())
+                paths << QStringLiteral("/vendor/lib64/hw");
+            environment.insert(QStringLiteral("LD_LIBRARY_PATH"), paths.join(QLatin1Char(':')));
         }
         environment.insert(QStringLiteral("XDG_CACHE_HOME"), gpuWorkDir);
         environment.insert(QStringLiteral("TMPDIR"), gpuWorkDir);
-        if (smallWatchGpu) environment.insert(QStringLiteral("M2V_SMALL_FLOOR"), QStringLiteral("1"));
+        const bool smallGpu = gpuAttempt != GpuAttempt::Full;
+        if (smallGpu) environment.insert(QStringLiteral("M2V_SMALL_FLOOR"), QStringLiteral("1"));
         QStringList arguments{QStringLiteral("-v"), QStringLiteral("--surface-ram"), QStringLiteral("256")};
+        if (gpuAttempt == GpuAttempt::Adapt) arguments << QStringLiteral("--adapt");
         if (reduced) arguments << "--mode" << "780x1688";
         if (watch) arguments << QStringLiteral("--mode") << WatchPanel::mode();
         if (!displaySocket.isEmpty()) {
@@ -589,9 +606,16 @@ private:
         gpuHost.setProcessEnvironment(environment);
         gpuHost.setWorkingDirectory(gpuWorkDir);
         gpuHost.setProcessChannelMode(QProcess::MergedChannels);
-        gpuHost.setStandardOutputFile(gpuLog);
+        QFile output(gpuLog);
+        if (output.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            output.write("\nGPU attempt: " + gpuExecutable().toUtf8() + " " + arguments.join(QLatin1Char(' ')).toUtf8()
+                         + (gpuAttempt == GpuAttempt::Turnip ? " (Turnip, small floor)\n"
+                            : smallGpu ? " (small floor)\n" : "\n"));
+            output.close();
+        }
+        gpuHost.setStandardOutputFile(gpuLog, QIODevice::Append);
         gpuClock.start();
-        gpuLogOffset = 0;
+        gpuLogOffset = output.size();
         gpuLogTail.clear();
         gpuProbe.start(100);
         gpuHost.start(gpuExecutable(), arguments, QIODevice::ReadOnly);
@@ -605,7 +629,7 @@ private:
         QFile output(gpuLog);
         const QByteArray ready = "gpu-host: listening on " + gpuSocket.toUtf8() + '\n';
         if (gpuHost.state() == QProcess::Running && output.open(QIODevice::ReadOnly)
-            && output.read(128 * 1024).contains(ready)) {
+            && output.seek(gpuLogOffset) && output.read(128 * 1024).contains(ready)) {
             if (displaySocket.isEmpty()) gpuProbe.stop();
             else gpuProbe.setInterval(1000);
             renderer = Renderer::Gpu;
@@ -646,12 +670,18 @@ private:
                 launchGpu();
                 return;
             }
-            // Gpu.java gives the watch one more attempt with a CPU compositor.
-            if (watch && !smallWatchGpu && !gpuWorkDir.isEmpty()) {
+            // Keep the compositor on the CPU when only the smaller feature set is available.
+            GpuAttempt next = gpuAttempt;
+            if (gpuAttempt == GpuAttempt::Full && (watch || !nativeGpu)) next = GpuAttempt::Small;
+            else if (!nativeGpu && gpuAttempt == GpuAttempt::Small) next = GpuAttempt::Adapt;
+            else if (gpuAttempt == GpuAttempt::Adapt && QFileInfo::exists(QStringLiteral("/dev/kgsl-3d0")))
+                next = GpuAttempt::Turnip;
+            if (!gpuWorkDir.isEmpty() && next != gpuAttempt) {
                 renderer = Renderer::Stopped;
                 gpuProbe.stop();
                 stopProcess(gpuHost, 1000);
-                smallWatchGpu = appsOnlyGpu = true;
+                gpuAttempt = next;
+                appsOnlyGpu = true;
                 launchGpu();
                 return;
             }
@@ -1180,7 +1210,7 @@ private:
     QString gpuLog;
     bool nativeGpu = false;
     bool appsOnlyGpu = false;
-    bool smallWatchGpu = false;
+    GpuAttempt gpuAttempt = GpuAttempt::Full;
     QString gpuWorkDir;
     QByteArray displaySocket;
     qint64 gpuLogOffset = 0;

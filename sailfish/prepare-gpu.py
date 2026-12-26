@@ -34,7 +34,10 @@ def main():
     bundle = "reims-graphics.bundle"
     with zipfile.ZipFile(io.BytesIO(package)) as apk:
         files = {name: apk.read("lib/arm64-v8a/" + name)
-                 for name in ("libgpuhost.so", "libreims_vgpu.so", "libreims_vgpu_compile.so")}
+                 for name in ("libgpuhost.so", "libreims_vgpu.so", "libreims_vgpu_compile.so",
+                              "libidroid_vulkan.so")}
+        files["licenses/android-notices.txt"] = apk.read("assets/NOTICES.txt")
+        files["turnip/vulkan.adreno.so"] = apk.read("lib/arm64-v8a/libvulkan_freedreno.so")
         files["idroid-dns"] = apk.read("assets/daemons/idroid-dns")
         files["idroid-installd"] = apk.read("assets/daemons/idroid-installd")
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")

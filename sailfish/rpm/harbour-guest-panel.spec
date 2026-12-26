@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.12.0
-Release:    7
+Release:    10
 Summary:    Sailfish OS window for the iDroid panel protocol
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -71,6 +71,8 @@ bundle=reims-graphics.bundle
 # non-executable staging files. Set the installed executable modes below.
 install -D -m644 build/sailfish-gpu/libgpuhost.so "$gpu/libgpuhost.so"
 install -D -m644 libidroid_refresh.so "$gpu/libidroid_refresh.so"
+install -D -m644 build/sailfish-gpu/libidroid_vulkan.so "$gpu/libidroid_vulkan.so"
+install -D -m644 build/sailfish-gpu/turnip/vulkan.adreno.so "$gpu/turnip/vulkan.adreno.so"
 install -D -m644 build/sailfish-gpu/libreims_vgpu_compile.so "$gpu/libreims_vgpu_compile.so"
 install -D -m644 build/sailfish-gpu/libreims_vgpu.so "$gpu/libreims_vgpu.so"
 for file in reims-graphics Info.plist wire-version-3 _CodeSignature/CodeResources; do
@@ -110,10 +112,21 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %attr(0755,root,root) %{gpu_dir}/libreims_vgpu_compile.so
 %{gpu_dir}/libreims_vgpu.so
 %{gpu_dir}/libidroid_refresh.so
+%{gpu_dir}/libidroid_vulkan.so
+%{gpu_dir}/turnip
 %{gpu_dir}/reims-graphics.bundle
 %{gpu_dir}/watch
 
 %changelog
+* Sat Dec 26 2026 iOS Panel - 0.12.0-10
+- Disconnect panel callbacks before releasing frame and hardware state.
+
+* Sat Dec 26 2026 iOS Panel - 0.12.0-9
+- Emulate Advanced SIMD UDOT and SDOT on CPUs without DotProd.
+
+* Fri Dec 25 2026 iOS Panel - 0.12.0-8
+- Resolve Android ICU and Vulkan HAL paths and retry with the Vulkan adapter and KGSL Turnip.
+
 * Fri Dec 25 2026 iOS Panel - 0.12.0-7
 - Allow experimental Linux 4.9 hosts with LSE and retain the PAC control check.
 
