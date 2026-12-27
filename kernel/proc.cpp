@@ -3713,6 +3713,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     trap::reset_sync_after_fork();
     guest_signals_on_fork(current_thread());
     trap::necp_reset(trap::NecpReset::Spawn);
+    if (trap::reconcile_exec_fds_after_fork) trap::reconcile_exec_fds_after_fork();
     // XNU runs exec_handle_file_actions under the parent's credentials before adopting
     // posix_cred_info. Assume the parent's credentials on this thread while file actions
     // run (keeping self().cred already published with the adopted credentials, and preserving
@@ -3772,7 +3773,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
                 trap::net_fd_closed(fd);
                 fsevents::forget(fd);
               }
-              close(nfd);
+              trap::close_guest_slot(nfd);
             }
           }
         }
@@ -3935,6 +3936,7 @@ trap::Sys fork() {
                      __ATOMIC_RELEASE);
   }
   trap::necp_reset(trap::NecpReset::Fork);
+  if (trap::reconcile_exec_fds_after_fork) trap::reconcile_exec_fds_after_fork();
   return trap::Sys::ok(static_cast<uint64_t>(pid), 1);
 }
 
