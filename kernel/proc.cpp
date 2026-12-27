@@ -4317,6 +4317,17 @@ bool cred_of_pid(int32_t pid, Cred* out) {
   return true;
 }
 
+bool peer_identity_of_host_pid(int32_t host_pid, PeerIdentity* out) {
+  if (!g || host_pid <= 0 || !out) return false;
+  shm::Hold h(g->lock);
+  Proc* p = by_host_pid(host_pid);
+  if (!p) return false;
+  out->pid = p->pid;
+  out->cred = p->cred;
+  out->exited = p->exited || p->exit_ready;
+  return true;
+}
+
 int host_pids(int32_t* out, int cap) {
   shm::Hold h(g->lock);
   int n = 0;

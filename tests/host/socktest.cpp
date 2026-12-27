@@ -274,6 +274,21 @@ Cred& cred() {
 int32_t self_pid() { return 10; }
 int32_t guest_pid_of(int32_t host_pid) { return host_pid == getpid() ? self_pid() : -1; }
 int32_t host_pid_of(int32_t pid) { return pid == self_pid() ? getpid() : -1; }
+static bool peer_identity_override = false;
+static bool peer_identity_present = true;
+static PeerIdentity peer_identity_stub{};
+bool peer_identity_of_host_pid(int32_t host_pid, PeerIdentity* out) {
+  if (!out || host_pid <= 0) return false;
+  if (peer_identity_override) {
+    if (!peer_identity_present) return false;
+    *out = peer_identity_stub;
+    return true;
+  }
+  if (host_pid != getpid()) return false;
+  out->pid = self_pid();
+  out->cred = cred();
+  return true;
+}
 uint64_t start_abstime_of(int32_t) { return 500; }
 int snapshot_net(NetSnapshot* out, int max_out) {
   if (!out || max_out < 1) return 0;
@@ -315,6 +330,8 @@ static int pending_receiver = -1;
 bool stale_carplay_socket(int fd);
 int carplay_socket_alias(int closing, dev_t dev, ino_t ino);
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
+static AuditIdentity audit_identity_stub{100000, -1};
+AuditIdentity audit_identity_of_pid(int32_t) { return audit_identity_stub; }
 bool is_open_receiver(int fd) { return fd >= 0 && fd == pending_receiver; }
 bool net_call(int n, const uint64_t* a, Sys* out);
 Sys dns4(const uint64_t* a);
@@ -4379,6 +4396,249 @@ int main() {
       close(dp[0]);
       close(dp[1]);
     }
+  }
+
+  // AF_UNIX SOL_LOCAL peer identity options: LOCAL_PEERCRED (1), LOCAL_PEERPID (2),
+  // LOCAL_PEEREPID (3), LOCAL_PEERTOKEN (6).
+  {
+    struct Xucred {
+      uint32_t cr_version;
+      uint32_t cr_uid;
+      int16_t cr_ngroups;
+      int16_t pad;
+      uint32_t cr_groups[16];
+    };
+    static_assert(sizeof(Xucred) == 76);
+
+    proc::PeerIdentity custom{};
+    custom.pid = 77;
+    custom.cred.ruid = 501;
+    custom.cred.euid = 501;
+    custom.cred.svuid = 501;
+    custom.cred.rgid = 20;
+    custom.cred.egid = 80;
+    custom.cred.svgid = 20;
+    custom.cred.ngroups = 4;
+    custom.cred.groups[0] = 80;
+    custom.cred.groups[1] = 12;
+    custom.cred.groups[2] = 80;  // duplicate should be deduplicated
+    custom.cred.groups[3] = 99;
+    proc::peer_identity_stub = custom;
+    proc::peer_identity_present = true;
+    proc::peer_identity_override = true;
+    trap::audit_identity_stub = {100042, 501};
+
+    int sp[2] = {-1, -1};
+    int dp[2] = {-1, -1};
+    int unconn_s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int unconn_d = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    check("local peer test sockets created",
+          socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0 &&
+          socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, dp) == 0 &&
+          unconn_s >= 0 && unconn_d >= 0);
+
+    // 1. Connected SOCK_STREAM returns exact peer cred, pid, epid, and audit token.
+    memset(gmem + kData, 0xaa, 128);
+    *P<uint32_t>(kLen) = sizeof(Xucred);
+    auto r_cred = call(B_getsockopt, {uint64_t(sp[0]), 0, 1, G(kData), G(kLen)});
+    Xucred xu{};
+    memcpy(&xu, gmem + kData, sizeof xu);
+    bool trail_zero = (xu.pad == 0);
+    for (int i = 3; i < 16; ++i) trail_zero &= (xu.cr_groups[i] == 0);
+    check("LOCAL_PEERCRED on connected stream returns 76-byte xucred",
+          !r_cred.err && *P<uint32_t>(kLen) == 76 && xu.cr_version == 0 &&
+          xu.cr_uid == 501 && xu.cr_ngroups == 3 &&
+          xu.cr_groups[0] == 80 && xu.cr_groups[1] == 12 && xu.cr_groups[2] == 99 &&
+          trail_zero);
+
+    for (int opt : {2, 3}) {
+      *P<int32_t>(kData) = -1;
+      *P<uint32_t>(kLen) = sizeof(int32_t);
+      auto r = call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), G(kLen)});
+      check(opt == 2 ? "LOCAL_PEERPID on connected stream" : "LOCAL_PEEREPID on connected stream",
+            !r.err && *P<uint32_t>(kLen) == 4 && *P<int32_t>(kData) == 77);
+    }
+
+    memset(gmem + kData, 0xaa, 32);
+    *P<uint32_t>(kLen) = 32;
+    auto r_tok = call(B_getsockopt, {uint64_t(sp[0]), 0, 6, G(kData), G(kLen)});
+    int32_t tok[8] = {};
+    memcpy(tok, gmem + kData, sizeof tok);
+    check("LOCAL_PEERTOKEN on connected stream returns matching audit_token_t",
+          !r_tok.err && *P<uint32_t>(kLen) == 32 &&
+          tok[0] == 501 && tok[1] == 501 && tok[2] == 80 && tok[3] == 501 &&
+          tok[4] == 20 && tok[5] == 77 && tok[6] == 100042 && tok[7] == 1);
+
+    // 2. Connected SOCK_DGRAM: LOCAL_PEERCRED -> EINVAL; PID/EPID/TOKEN succeed.
+    *P<uint32_t>(kLen) = sizeof(Xucred);
+    check("LOCAL_PEERCRED on connected dgram returns EINVAL",
+          call(B_getsockopt, {uint64_t(dp[0]), 0, 1, G(kData), G(kLen)}).err == darwin::EINVAL_);
+    *P<uint32_t>(kLen) = 4;
+    check("LOCAL_PEERPID on connected dgram succeeds",
+          !call(B_getsockopt, {uint64_t(dp[0]), 0, 2, G(kData), G(kLen)}).err &&
+          *P<uint32_t>(kLen) == 4 && *P<int32_t>(kData) == 77);
+    *P<uint32_t>(kLen) = 4;
+    check("LOCAL_PEEREPID on connected dgram succeeds",
+          !call(B_getsockopt, {uint64_t(dp[0]), 0, 3, G(kData), G(kLen)}).err &&
+          *P<uint32_t>(kLen) == 4 && *P<int32_t>(kData) == 77);
+    *P<uint32_t>(kLen) = 32;
+    check("LOCAL_PEERTOKEN on connected dgram succeeds",
+          !call(B_getsockopt, {uint64_t(dp[0]), 0, 6, G(kData), G(kLen)}).err &&
+          *P<uint32_t>(kLen) == 32 && *P<int32_t>(kData + 20) == 77);
+
+    // 3. Unconnected STREAM -> ENOTCONN for all 4; unconnected DGRAM -> EINVAL for CRED, ENOTCONN for others.
+    for (int opt : {1, 2, 3, 6}) {
+      *P<uint32_t>(kLen) = 76;
+      check("unconnected stream SOL_LOCAL returns ENOTCONN",
+            call(B_getsockopt, {uint64_t(unconn_s), 0, uint64_t(opt), G(kData), G(kLen)}).err == darwin::ENOTCONN_);
+      *P<uint32_t>(kLen) = 76;
+      const int want_d = (opt == 1) ? darwin::EINVAL_ : darwin::ENOTCONN_;
+      check("unconnected dgram SOL_LOCAL returns XNU errno",
+            call(B_getsockopt, {uint64_t(unconn_d), 0, uint64_t(opt), G(kData), G(kLen)}).err == want_d);
+    }
+
+    // 4. Buffer sizing & truncation (sooptcopyout), NULL pointers, and EFAULT.
+    const struct {
+      int opt;
+      uint32_t sz;
+    } opt_sizes[] = {{1, 76}, {2, 4}, {3, 4}, {6, 32}};
+    for (auto [opt, sz] : opt_sizes) {
+      *P<uint32_t>(kLen) = sz + 16;
+      check("SOL_LOCAL larger buffer writes exact size",
+            !call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), G(kLen)}).err &&
+            *P<uint32_t>(kLen) == sz);
+      *P<uint32_t>(kLen) = sz - 1;
+      check("SOL_LOCAL smaller buffer truncates cleanly",
+            !call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), G(kLen)}).err &&
+            *P<uint32_t>(kLen) == sz - 1);
+      *P<uint32_t>(kLen) = 0;
+      check("SOL_LOCAL zero buffer succeeds with len 0",
+            !call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), G(kLen)}).err &&
+            *P<uint32_t>(kLen) == 0);
+      *P<uint32_t>(kLen) = sz;
+      check("SOL_LOCAL NULL optval succeeds with len 0",
+            !call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), 0, G(kLen)}).err &&
+            *P<uint32_t>(kLen) == 0);
+      check("SOL_LOCAL NULL optlen returns EFAULT",
+            call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), 0}).err == darwin::EFAULT_);
+      check("SOL_LOCAL NULL optval and optlen on connected returns EFAULT",
+            call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), 0, 0}).err == darwin::EFAULT_);
+      check("SOL_LOCAL NULL optval and optlen on unconnected returns ENOTCONN",
+            call(B_getsockopt, {uint64_t(unconn_s), 0, uint64_t(opt), 0, 0}).err == darwin::ENOTCONN_);
+      check("SOL_LOCAL setsockopt on connected returns EOPNOTSUPP",
+            call(B_setsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), sz}).err == darwin::EOPNOTSUPP_);
+      check("SOL_LOCAL setsockopt on unconnected returns EOPNOTSUPP",
+            call(B_setsockopt, {uint64_t(unconn_s), 0, uint64_t(opt), G(kData), sz}).err == darwin::EOPNOTSUPP_);
+      check("SOL_LOCAL setsockopt NULL optval with zero len returns EOPNOTSUPP",
+            call(B_setsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), 0, 0}).err == darwin::EOPNOTSUPP_);
+      check("SOL_LOCAL setsockopt NULL optval with nonzero len returns EFAULT",
+            call(B_setsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), 0, sz}).err == darwin::EFAULT_);
+    }
+
+    // Listening AF_UNIX SOCK_STREAM socket: Linux unix_listen() populates SO_PEERCRED
+    // with the listener's own PID, so SO_ACCEPTCONN must still fail with ENOTCONN.
+    int listen_s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (listen_s >= 0) {
+      sockaddr_un abs_un{};
+      abs_un.sun_family = AF_UNIX;
+      int n = snprintf(abs_un.sun_path + 1, sizeof(abs_un.sun_path) - 1,
+                       "idroid-socktest-lp-%d", static_cast<int>(getpid()));
+      socklen_t alen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + n);
+      bool bound = bind(listen_s, reinterpret_cast<sockaddr*>(&abs_un), alen) == 0 &&
+                   listen(listen_s, 4) == 0;
+      check("listening AF_UNIX socket created", bound);
+      if (bound) {
+        for (int opt : {1, 2, 3, 6}) {
+          *P<uint32_t>(kLen) = 76;
+          check("listening AF_UNIX SOL_LOCAL returns ENOTCONN",
+                call(B_getsockopt, {uint64_t(listen_s), 0, uint64_t(opt), G(kData), G(kLen)}).err ==
+                darwin::ENOTCONN_);
+        }
+      }
+      close(listen_s);
+    }
+
+    // PROT_READ / PROT_NONE fault handling on optval and optlen.
+    const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    void* ro_page = mmap(gmem + (2ull << 20), pg, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (ro_page != MAP_FAILED) {
+      uint32_t seed76 = 76;
+      memcpy(ro_page, &seed76, sizeof seed76);
+      check("mprotect local peer ro page", mprotect(ro_page, pg, PROT_READ) == 0);
+      const uint64_t ro_addr = reinterpret_cast<uint64_t>(ro_page);
+      *P<uint32_t>(kLen) = 76;
+      check("LOCAL_PEERCRED PROT_READ optval returns EFAULT without clobbering optlen",
+            call(B_getsockopt, {uint64_t(sp[0]), 0, 1, ro_addr, G(kLen)}).err == darwin::EFAULT_ &&
+            *P<uint32_t>(kLen) == 76);
+      check("LOCAL_PEERCRED PROT_READ optlen returns EFAULT",
+            call(B_getsockopt, {uint64_t(sp[0]), 0, 1, G(kData), ro_addr}).err == darwin::EFAULT_);
+      munmap(ro_page, pg);
+    }
+
+    // A peer that ended and is not reaped keeps its credentials only.
+    proc::peer_identity_stub.exited = true;
+    for (int opt : {1, 2, 3, 6}) {
+      *P<uint32_t>(kLen) = 76;
+      check("ended, unreaped peer: credentials only",
+            call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), G(kLen)}).err ==
+            (opt == 1 ? 0 : darwin::ENOTCONN_));
+    }
+    proc::peer_identity_stub.exited = false;
+
+    // A process outside iOS (another program than this one) is ESRCH while it runs and
+    // ENOTCONN from its end on, also as a zombie.
+    proc::peer_identity_present = false;
+    int from_child[2] = {-1, -1}, held[2] = {-1, -1};
+    int outside = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un out_un{};
+    out_un.sun_family = AF_UNIX;
+    const int out_n = snprintf(out_un.sun_path + 1, sizeof(out_un.sun_path) - 1,
+                               "idroid-socktest-outside-%d", static_cast<int>(getpid()));
+    const socklen_t out_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + out_n);
+    check("outside peer: listener and pipes",
+          outside >= 0 && bind(outside, reinterpret_cast<sockaddr*>(&out_un), out_len) == 0 &&
+          listen(outside, 1) == 0 && pipe2(from_child, O_CLOEXEC) == 0 && pipe2(held, 0) == 0);
+    const pid_t peer_child = fork();
+    if (peer_child == 0) {
+      const int c = socket(AF_UNIX, SOCK_STREAM, 0);
+      if (connect(c, reinterpret_cast<sockaddr*>(&out_un), out_len) != 0) _exit(2);
+      close(held[1]);
+      dup2(held[0], 0);
+      execlp("cat", "cat", nullptr);  // reads the pipe until its other end closes
+      _exit(3);
+    }
+    close(from_child[1]);
+    close(held[0]);
+    const int from_outside = accept(outside, nullptr, nullptr);
+    char eof;
+    while (read(from_child[0], &eof, 1) < 0 && errno == EINTR) {}  // its exec closed the pipe
+    *P<uint32_t>(kLen) = 4;
+    check("running peer from outside is ESRCH",
+          peer_child > 0 && from_outside >= 0 &&
+          call(B_getsockopt, {uint64_t(from_outside), 0, 2, G(kData), G(kLen)}).err == darwin::ESRCH_);
+    close(held[1]);
+    siginfo_t ended{};
+    while (waitid(P_PID, static_cast<id_t>(peer_child), &ended, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+    *P<uint32_t>(kLen) = 4;
+    check("zombie peer from outside is ENOTCONN",
+          call(B_getsockopt, {uint64_t(from_outside), 0, 2, G(kData), G(kLen)}).err == darwin::ENOTCONN_);
+    waitpid(peer_child, nullptr, 0);
+    close(from_outside); close(outside); close(from_child[0]);
+
+    // 5. Exited / reaped peer returns ENOTCONN cleanly without crashing.
+    for (int opt : {1, 2, 3, 6}) {
+      *P<uint32_t>(kLen) = 76;
+      check("exited peer on connected stream returns ENOTCONN",
+            call(B_getsockopt, {uint64_t(sp[0]), 0, uint64_t(opt), G(kData), G(kLen)}).err == darwin::ENOTCONN_);
+    }
+
+    proc::peer_identity_override = false;
+    proc::peer_identity_present = true;
+    trap::audit_identity_stub = {100000, -1};
+    close(sp[0]); close(sp[1]);
+    close(dp[0]); close(dp[1]);
+    close(unconn_s); close(unconn_d);
   }
 
   if (failures) {

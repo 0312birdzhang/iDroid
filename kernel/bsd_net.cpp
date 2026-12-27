@@ -4047,6 +4047,98 @@ Sys socket_nosigpipe(int fd, const uint64_t* a, bool get) {
   return set_fd_nosigpipe(fd, val != 0);
 }
 
+// Darwin AF_UNIX SOL_LOCAL (level 0) peer identity options (XNU bsd/sys/un.h) and
+// struct xucred layout (XNU bsd/sys/ucred.h).
+constexpr int kLocalPeerCred = 1;       // LOCAL_PEERCRED -> struct xucred (76 bytes)
+constexpr int kLocalPeerPid = 2;        // LOCAL_PEERPID  -> pid_t (int32_t, 4 bytes)
+constexpr int kLocalPeerEpid = 3;       // LOCAL_PEEREPID -> pid_t (int32_t, 4 bytes)
+constexpr int kLocalPeerToken = 6;      // LOCAL_PEERTOKEN -> audit_token_t (32 bytes)
+constexpr uint32_t kXucredVersion = 0;  // XUCRED_VERSION
+
+struct DarwinXucred {
+  uint32_t cr_version;
+  uint32_t cr_uid;
+  int16_t cr_ngroups;
+  int16_t pad;
+  uint32_t cr_groups[16];
+};
+static_assert(sizeof(DarwinXucred) == 76);
+static_assert(offsetof(DarwinXucred, cr_version) == 0);
+static_assert(offsetof(DarwinXucred, cr_uid) == 4);
+static_assert(offsetof(DarwinXucred, cr_ngroups) == 8);
+static_assert(offsetof(DarwinXucred, cr_groups) == 12);
+
+// Whether a process missing from the process table is one from outside iOS (the Android panel).
+// A guest process that has just ended is missing too, and its host process can still be there
+// for a moment: running ikernel's program, or a zombie, which has none.
+bool runs_outside_guest(pid_t host_pid) {
+  if (kill(host_pid, 0) < 0) return errno == EPERM;  // another user's
+  char exe[32];
+  struct stat peer, own;
+  snprintf(exe, sizeof exe, "/proc/%d/exe", static_cast<int>(host_pid));
+  if (stat(exe, &peer) < 0) return errno == EACCES || errno == EPERM;  // a release app's
+  return stat("/proc/self/exe", &own) == 0 && (peer.st_dev != own.st_dev || peer.st_ino != own.st_ino);
+}
+
+// Who is at the other end of a local socket. The options are read-only, LOCAL_PEERCRED is for
+// streams only, and a socket with no peer answers ENOTCONN (tests/abi/local_peer.c).
+//
+// The host names the peer (SO_PEERCRED) and the process table says who that is. What XNU keeps
+// with the socket itself is not kept here:
+//   - a peer that closed its end and still runs is named, where XNU says ENOTCONN;
+//   - a peer that has been reaped has no credentials left, where XNU still gives them;
+//   - the credentials are the peer's present ones, not those it connected with;
+//   - a datagram socket connected to a path has no peer (Linux records none).
+Sys local_peer_option(int fd, int opt, const uint64_t* a, bool get) {
+  if (!get) {
+    if (!a[3] && static_cast<uint32_t>(a[4]) != 0) return Sys::fail(d::EFAULT_);
+    return Sys::fail(d::EOPNOTSUPP_);
+  }
+  socklen_t cap = 0;
+  if (a[3] && !copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
+  if (opt == kLocalPeerCred) {
+    int stype = 0;
+    socklen_t slen = sizeof stype;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen) < 0) return Sys::fail(d::err(errno));
+    if (stype != SOCK_STREAM) return Sys::fail(d::EINVAL_);
+  }
+  // Linux unix_listen() populates sk_peer_pid with the listener's own PID so accepted
+  // sockets inherit it; reject listening sockets as XNU does (ENOTCONN).
+  int listening = 0;
+  socklen_t llen = sizeof listening;
+  if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &llen) == 0 && listening)
+    return Sys::fail(d::ENOTCONN_);
+  ucred peer{};
+  socklen_t peer_len = sizeof peer;
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0)
+    return Sys::fail(d::err(errno));
+  if (peer.pid <= 0) return Sys::fail(d::ENOTCONN_);
+  proc::PeerIdentity id{};
+  // ESRCH is how guest/panel/mac-input.c knows the panel from a guest process.
+  if (!proc::peer_identity_of_host_pid(peer.pid, &id) || id.pid <= 0)
+    return Sys::fail(runs_outside_guest(peer.pid) ? d::ESRCH_ : d::ENOTCONN_);
+  if (id.exited && opt != kLocalPeerCred) return Sys::fail(d::ENOTCONN_);
+  if (opt == kLocalPeerPid || opt == kLocalPeerEpid) return option_result(a, id.pid, cap);
+  if (opt == kLocalPeerCred) {
+    DarwinXucred xu{};
+    xu.cr_version = kXucredVersion;
+    xu.cr_uid = id.cred.euid;
+    uint32_t groups[16] = {};
+    const uint32_t ng = proc::group_list(id.cred, groups);
+    xu.cr_ngroups = static_cast<int16_t>(ng);
+    for (uint32_t i = 0; i < ng; ++i) xu.cr_groups[i] = groups[i];
+    return option_result(a, xu, cap);
+  }
+  // LOCAL_PEERTOKEN (6): 32-byte audit_token_t matching TASK_AUDIT_TOKEN (mig.cpp) and
+  // Mach message audit trailers (ipc.cpp):
+  //   {auid, euid, egid, ruid, rgid, pid, asid, pidversion}
+  auto audit = trap::audit_identity_of_pid(id.pid);
+  int32_t tok[8] = {audit.auid, static_cast<int32_t>(id.cred.euid),
+                    static_cast<int32_t>(id.cred.egid), static_cast<int32_t>(id.cred.ruid),
+                    static_cast<int32_t>(id.cred.rgid), id.pid, audit.asid, 1};
+  return option_result(a, tok, cap);
+}
+
 Sys socket_option(int fd, const uint64_t* a, bool get) {
   int level = a[1], opt = a[2];
   int domain;
@@ -4062,22 +4154,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     }
     return Sys::ok();
   }
-  // Local (AF_UNIX) peer PID: Darwin SOL_LOCAL (0), LOCAL_PEERPID (2) returns the peer's
-  // guest PID translated from Linux SO_PEERCRED.
-  if (domain == AF_UNIX && get && level == 0 && opt == 2) {
-    if (!a[3] || !a[4]) return Sys::fail(d::EFAULT_);
-    uint32_t cap = 0;
-    if (!copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
-    if (cap < sizeof(int32_t)) return Sys::fail(d::EINVAL_);
-    ucred peer{};
-    socklen_t peer_len = sizeof peer;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0) return Sys::fail(d::err(errno));
-    int32_t gpid = peer.pid > 0 ? proc::guest_pid_of(peer.pid) : -1;
-    if (gpid <= 0) return Sys::fail(d::ESRCH_);
-    uint32_t out_len = sizeof gpid;
-    if (!copy_out(a[3], &gpid, sizeof gpid) || !copy_out(a[4], &out_len, sizeof out_len))
-      return Sys::fail(d::EFAULT_);
-    return Sys::ok();
+  // Local (AF_UNIX) peer identity options: Darwin SOL_LOCAL (0) LOCAL_PEERCRED (1),
+  // LOCAL_PEERPID (2), LOCAL_PEEREPID (3), LOCAL_PEERTOKEN (6). Exclude emulated
+  // AF_ROUTE and lo_convert loopback sockets, which share AF_UNIX on the host.
+  if (domain == AF_UNIX && level == 0 &&
+      (opt == kLocalPeerCred || opt == kLocalPeerPid || opt == kLocalPeerEpid ||
+       opt == kLocalPeerToken) &&
+      !net_route_fd(fd) && lo_bound_port(fd) < 0) {
+    return local_peer_option(fd, opt, a, get);
   }
   // A private loopback socket (lo_convert) has its socket-level options, time limits included.
   // SO_TYPE describes the socket itself, even for local socket pairs.  Programs
