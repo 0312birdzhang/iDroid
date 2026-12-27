@@ -647,6 +647,13 @@ int guest_env(const char* gpath, const char** out) {
     out[n++] = bluetooth::kTransport;
     return n;
   }
+  // Keep IDROID_CAMERA_HOLE in SpringBoard's environment so the status bar library sees it.
+  if (identity::phone() &&
+      !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
+    static const char* hole = getenv("IDROID_CAMERA_HOLE");
+    static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
+    if (hole) out[n++] = variable.c_str();
+  }
   // Only SpringBoard draws the shared status bar and the Home Screen. The library keeps the
   // stock choice where there is one, and is told where the panel has its camera hole. Respect
   // developer overrides.
@@ -657,9 +664,6 @@ int guest_env(const char* gpath, const char** out) {
     char host[path::kMax];
     if (path::resolve("/usr/libexec/idroid-status-bar.dylib", true, host) == 0 && access(host, R_OK) == 0) {
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-status-bar.dylib";
-      static const char* hole = getenv("IDROID_CAMERA_HOLE");
-      static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
-      if (hole) out[n++] = variable.c_str();
     }
   }
   // Only the system Camera needs CameraUI's dual-wide zoom conversion adjusted.
@@ -789,12 +793,41 @@ int copy_in_strings(uint64_t arr, char*** out, const char* const* extra = nullpt
     return d::ENOMEM_;
   }
   for (size_t i = 0; i < n; ++i) r[i] = items[i];
+  size_t out_n = n;
   for (int i = 0; i < nextra; ++i) {
-    r[n + i] = strdup(extra[i]);
-    if (!r[n + i]) {
+    if (strncmp(extra[i], "DYLD_INSERT_LIBRARIES=", 22) == 0) {
+      size_t existing = out_n;
+      for (size_t j = 0; j < out_n; ++j) {
+        if (strncmp(r[j], "DYLD_INSERT_LIBRARIES=", 22) == 0) {
+          existing = j;
+          break;
+        }
+      }
+      if (existing < out_n) {
+        // Merge iDroid helper dylibs onto SystemHook-idroid.dylib; leave explicit overrides alone.
+        if (strcmp(r[existing], "DYLD_INSERT_LIBRARIES=/usr/lib/SystemHook-idroid.dylib") == 0) {
+          const char* add = extra[i] + 22;
+          if (!strstr(r[existing] + 22, add)) {
+            size_t need = strlen(r[existing]) + 1 + strlen(add) + 1;
+            char* merged = static_cast<char*>(malloc(need));
+            if (!merged) {
+              free_strings(r);
+              return d::ENOMEM_;
+            }
+            snprintf(merged, need, "%s:%s", r[existing], add);
+            free(r[existing]);
+            r[existing] = merged;
+          }
+        }
+        continue;
+      }
+    }
+    r[out_n] = strdup(extra[i]);
+    if (!r[out_n]) {
       free_strings(r);
       return d::ENOMEM_;
     }
+    ++out_n;
   }
   *out = r;
   return 0;
@@ -1226,17 +1259,22 @@ static int validate_exec_image_impl(const char* path_in, const char* base) {
     int resolve_error = path::resolve(interpreter.c_str(), true, resolved_host, nullptr, base);
     int exec_error = resolve_error == 0 && access(resolved_host, X_OK) != 0 ? errno : 0;
     if ((resolve_error != 0 || exec_error != 0) && g_packages_enabled) {
-      const char* fallback = nullptr;
-      if (interpreter == "/bin/sh") fallback = "/var/jb/bin/sh";
-      else if (interpreter == "/bin/bash") fallback = "/var/jb/bin/bash";
-      else if (interpreter == "/usr/bin/env") fallback = "/var/jb/usr/bin/env";
-      if (fallback) {
-        char fallback_host[path::kMax];
-        if (path::resolve(fallback, true, fallback_host, nullptr, base) == 0 &&
-            access(fallback_host, X_OK) == 0) {
-          interpreter = fallback;
-          resolve_error = 0;
-          exec_error = 0;
+      static constexpr const char* kRhRoot = "/private/var/containers/Bundle/Application/.jbroot-000114514191980C";
+      const char* rel = nullptr;
+      if (interpreter == "/bin/sh") rel = "/bin/sh";
+      else if (interpreter == "/bin/bash") rel = "/bin/bash";
+      else if (interpreter == "/usr/bin/env") rel = "/usr/bin/env";
+      if (rel) {
+        const std::string candidates[2] = {std::string(kRhRoot) + rel, std::string("/var/jb") + rel};
+        for (const std::string& cand : candidates) {
+          char fallback_host[path::kMax];
+          if (path::resolve(cand.c_str(), true, fallback_host, nullptr, base) == 0 &&
+              access(fallback_host, X_OK) == 0) {
+            interpreter = cand;
+            resolve_error = 0;
+            exec_error = 0;
+            break;
+          }
         }
       }
     }
@@ -1368,18 +1406,23 @@ static void clear_assumed_identity();
     int resolve_error = path::resolve(interpreter.c_str(), true, host);
     int exec_error = resolve_error == 0 && access(host, X_OK) != 0 ? errno : 0;
     if ((resolve_error != 0 || exec_error != 0) && g_packages_enabled) {
-      const char* fallback = nullptr;
-      if (interpreter == "/bin/sh") fallback = "/var/jb/bin/sh";
-      else if (interpreter == "/bin/bash") fallback = "/var/jb/bin/bash";
-      else if (interpreter == "/usr/bin/env") fallback = "/var/jb/usr/bin/env";
-      if (fallback) {
-        char fallback_host[path::kMax];
-        if (path::resolve(fallback, true, fallback_host) == 0 &&
-            access(fallback_host, X_OK) == 0) {
-          interpreter = fallback;
-          shebang[0] = fallback;
-          resolve_error = 0;
-          exec_error = 0;
+      static constexpr const char* kRhRoot = "/private/var/containers/Bundle/Application/.jbroot-000114514191980C";
+      const char* rel = nullptr;
+      if (interpreter == "/bin/sh") rel = "/bin/sh";
+      else if (interpreter == "/bin/bash") rel = "/bin/bash";
+      else if (interpreter == "/usr/bin/env") rel = "/usr/bin/env";
+      if (rel) {
+        const std::string candidates[2] = {std::string(kRhRoot) + rel, std::string("/var/jb") + rel};
+        for (const std::string& cand : candidates) {
+          char fallback_host[path::kMax];
+          if (path::resolve(cand.c_str(), true, fallback_host) == 0 &&
+              access(fallback_host, X_OK) == 0) {
+            interpreter = cand;
+            shebang[0] = cand;
+            resolve_error = 0;
+            exec_error = 0;
+            break;
+          }
         }
       }
     }
@@ -1421,7 +1464,9 @@ static void clear_assumed_identity();
     for (int i = 0; i < nenv; ++i) {
       if (strncmp(envp[i], "DYLD_INSERT_LIBRARIES=", 22) == 0) {
         insert_idx = i;
-      } else if (strcmp(envp[i], "_SafeMode=1") == 0 || strcmp(envp[i], "_MSSafeMode=1") == 0) {
+      } else if (strcmp(envp[i], "DISABLE_TWEAKS=1") == 0 ||
+                 strcmp(envp[i], "_SafeMode=1") == 0 ||
+                 strcmp(envp[i], "_MSSafeMode=1") == 0) {
         safe_mode_env = true;
       }
     }
@@ -1515,7 +1560,45 @@ static void clear_assumed_identity();
     const uint8_t daemon = tweaks_opt_in && self().pid != 1 ? tweak_daemon(path_buf) : 0;
     const bool daemon_target =
         daemon && g->tweak_daemons[daemon - 1].crashes.load(std::memory_order_acquire) < kTweakDaemonCrashes;
-    if (tweaks_opt_in && !safe_mode_env && !safe_mode_active && (is_tweak_target(path_buf) || daemon_target) &&
+    // When SystemHook-idroid.dylib is installed, LaunchHook + SystemHook own tweak loading;
+    // keep the legacy ikernel fallback only when SystemHook is absent, while preserving
+    // SpringBoard crash tracking and safe-mode propagation in both modes.
+    const bool systemhook_active = host_exists("/usr/lib/SystemHook-idroid.dylib");
+    if (systemhook_active && safe_mode_active && is_springboard && !safe_mode_env) {
+      char** new_envp = static_cast<char**>(realloc(envp, static_cast<size_t>(nenv + 2) * sizeof(char*)));
+      if (new_envp) {
+        envp = new_envp;
+        if (char* entry = strdup("_SafeMode=1")) {
+          envp[nenv++] = entry;
+          envp[nenv] = nullptr;
+          safe_mode_env = true;
+        }
+      }
+    }
+    if (systemhook_active && tweaks_opt_in && !safe_mode_env && !safe_mode_active &&
+        is_springboard &&
+        !host_exists("/var/mobile/.eksafemode") &&
+        !host_exists("/var/jb/var/mobile/.eksafemode") &&
+        !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
+      static constexpr const char* kRhRoot =
+          "/private/var/containers/Bundle/Application/.jbroot-000114514191980C";
+      auto root_has_loader = [&](const char* r) {
+        char p[path::kMax];
+        static constexpr const char* kLoaders[] = {
+            "/usr/lib/TweakLoader.dylib",
+            "/usr/lib/TweakInject.dylib",
+            "/usr/lib/ellekit/libinjector.dylib",
+        };
+        for (const char* l : kLoaders) {
+          if (snprintf(p, sizeof p, "%s%s", r, l) < static_cast<int>(sizeof p) && host_exists(p))
+            return true;
+        }
+        return false;
+      };
+      if (root_has_loader(kRhRoot) || root_has_loader("/var/jb")) self().tweak_injected = true;
+    }
+    if (!systemhook_active && tweaks_opt_in && !safe_mode_env && !safe_mode_active &&
+        (is_tweak_target(path_buf) || daemon_target) &&
         !host_exists("/var/mobile/.eksafemode") &&
         !host_exists("/var/jb/var/mobile/.eksafemode") &&
         !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
@@ -1571,6 +1654,7 @@ static void clear_assumed_identity();
   }
 
   trap::end_open_exec();
+  trap::reset_darwin_proc_prio();
   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   bsd_aio::reset();
   gpu::reset();
@@ -2022,9 +2106,9 @@ bool is_protected_daemon(const char* path) {
       "keybagd",              "usermanagerd",        "MobileFileIntegrity", "apfs_iosd",
       "syslogd",              "bluetoothd",          "wifid",            "WirelessRadioManager",
       "PerfPowerServices",    "seld",                "aonsensed",        "dhcp6d",
-      "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-installd",
-      "idroid-dns",           "idroid-location",     "idroid-cellular",  "idroid-anisette",
-      "idroid-nacd",          "cameracaptured",
+      "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",
+      "idroid-installd",      "idroid-dns",          "idroid-location",  "idroid-cellular",
+      "idroid-anisette",      "idroid-nacd",         "cameracaptured",
       // macOS core session, input, display, directory, and sandbox daemons.
       "WindowServer",         "hidd",                "opendirectoryd",   "diskarbitrationd",
       "logind",               "loginwindow",         "coreaudiod",       "iconservicesd",
@@ -3377,13 +3461,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
             resolve_spawn_path_actions(gpath, fa_actions, hpath, canonical, effective_cwd);
         if (spawn_err == 0) {
           resolved = true;
-          jb_spawn = !strncmp(canonical, "/var/jb/", 8) ||
-                     !strncmp(canonical, "/private/var/jb/", 16);
+          jb_spawn = is_bootstrap_tool(canonical);
         } else if (gpath[0] == '/') {
-          // Keep file-action errors for eligible absolute /var/jb targets rather than masking them as EPERM.
+          // Keep file-action errors for eligible absolute bootstrap targets rather than masking them as EPERM.
           char jb_host[path::kMax], jb_canon[path::kMax];
-          if (path::resolve(gpath, true, jb_host, jb_canon) == 0 &&
-              (!strncmp(jb_canon, "/var/jb/", 8) || !strncmp(jb_canon, "/private/var/jb/", 16)))
+          if (path::resolve(gpath, true, jb_host, jb_canon) == 0 && is_bootstrap_tool(jb_canon))
             return trap::Sys::fail(spawn_err);
         }
       }
@@ -3771,6 +3853,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   // File actions (copied and validated in the parent before fork/exec).
   bool keep[1025] = {};
+  std::vector<int> keep_high;
   const size_t fa_count = fa_actions.size() / 1040;
   for (size_t i = 0; i < fa_count; ++i) {
     const uint8_t* act = fa_actions.data() + i * 1040;
@@ -3784,7 +3867,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       memcpy(&nfd, act + 8, 4);
       if (fileport::is_endpoint(nfd) || is_image_fd(nfd) || gpu::is_host_pidfd(nfd)) continue;
       if (nfd >= 0 && nfd < 1024) keep[nfd] = true;
-    } else if (fd >= 0 && fd < 1024 && type != 1) keep[fd] = true;
+      else if (nfd >= 1024) keep_high.push_back(nfd);
+    } else if (type != 1) {
+      if (fd >= 0 && fd < 1024) keep[fd] = true;
+      else if (fd >= 1024) keep_high.push_back(fd);
+    }
     // POSIX_SPAWN_SETEXEC keeps this process's kevent state (no reset_after_fork): drop
     // the old socket or kqueue association on close or replacement.
     if (type == 1) {
@@ -3855,13 +3942,31 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   // exec_image() does not return, so release the host heap snapshot before entering it.
   std::vector<uint8_t>().swap(fa_actions);
   if (flags & 0x4000) {  // CLOEXEC_DEFAULT: descriptors no action named are closed
-    for (int fd = 0; fd < 1024; ++fd)
-      if (!keep[fd] && fd != kLogFd) {
-        if (setexec) kevent::fd_gone(fd);
-        trap::net_fd_closed(fd);
-        fsevents::forget(fd);
-        trap::close_guest_slot(fd);
+    auto close_unlisted = [&](int fd) {
+      if (fd < 0 || trap::is_internal_exec_fd(fd)) return;
+      if (fd < 1024) {
+        if (keep[fd]) return;
+      } else {
+        for (int kept : keep_high)
+          if (kept == fd) return;
       }
+      if (setexec) kevent::fd_gone(fd);
+      trap::net_fd_closed(fd);
+      fsevents::forget(fd);
+      trap::close_guest_slot(fd);
+    };
+    for (int fd = 0; fd < 1024; ++fd) close_unlisted(fd);
+    if (DIR* dir = opendir("/proc/self/fd")) {
+      int dfd = dirfd(dir);
+      std::vector<int> extra;
+      while (dirent* ent = readdir(dir)) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        int fd = atoi(ent->d_name);
+        if (fd >= 1024 && fd != dfd && !trap::is_internal_exec_fd(fd)) extra.push_back(fd);
+      }
+      closedir(dir);
+      for (int fd : extra) close_unlisted(fd);
+    }
   }
   if (flags & 0x400) {
     if (!setexec) {
@@ -4237,8 +4342,42 @@ bool consume_container(const char* path) {
 
 bool has_container() { return g && self().has_container.load(std::memory_order_acquire); }
 
+static bool is_roothide_dir_name(std::string_view name) {
+  if (name.size() != 24 || name.substr(0, 8) != ".jbroot-") return false;
+  uint64_t val = 0;
+  for (size_t i = 8; i < 24; ++i) {
+    char c = name[i];
+    uint8_t nib = 0;
+    if (c >= '0' && c <= '9') nib = static_cast<uint8_t>(c - '0');
+    else if (c >= 'a' && c <= 'f') nib = static_cast<uint8_t>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') nib = static_cast<uint8_t>(c - 'A' + 10);
+    else return false;
+    val = (val << 4) | nib;
+  }
+  uint8_t check = 0;
+  for (int b = 1; b <= 7; ++b) check ^= static_cast<uint8_t>(val >> (b * 8));
+  return check == static_cast<uint8_t>(val);
+}
+
 bool is_bootstrap_tool(const char* path) {
-  return strncmp(path, "/private/var/jb/", 16) == 0 && strncmp(path + 16, "Applications/", 13) != 0;
+  if (!path) return false;
+  std::string_view sv(path);
+  std::string_view rel;
+  if (sv.starts_with("/private/var/jb/")) {
+    rel = sv.substr(16);
+  } else if (sv.starts_with("/var/jb/")) {
+    rel = sv.substr(8);
+  } else {
+    static constexpr std::string_view kPrivRh = "/private/var/containers/Bundle/Application/";
+    static constexpr std::string_view kVarRh = "/var/containers/Bundle/Application/";
+    std::string_view tail;
+    if (sv.starts_with(kPrivRh)) tail = sv.substr(kPrivRh.size());
+    else if (sv.starts_with(kVarRh)) tail = sv.substr(kVarRh.size());
+    else return false;
+    if (tail.size() <= 25 || tail[24] != '/' || !is_roothide_dir_name(tail.substr(0, 24))) return false;
+    rel = tail.substr(25);
+  }
+  return !rel.empty() && !rel.starts_with("Applications/");
 }
 
 bool container_expected() {
@@ -5594,14 +5733,75 @@ trap::Sys memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64
   static_assert(sizeof(GroupEntryV1) == 56 && offsetof(GroupEntryV1, user_data) == 16 &&
                 offsetof(GroupEntryV1, state) == 28);
 
+  // XNU arm64 memorystatus_priority_entry_t (bsd/sys/kern_memorystatus.h).
+  struct PriorityEntry {
+    int32_t pid;
+    int32_t priority;
+    uint64_t user_data;
+    int32_t limit;
+    uint32_t state;
+  };
+  static_assert(sizeof(PriorityEntry) == 24 && offsetof(PriorityEntry, user_data) == 8 &&
+                offsetof(PriorityEntry, limit) == 16 && offsetof(PriorityEntry, state) == 20);
+  // XNU arm64 memorystatus_memlimit_properties_t (bsd/sys/kern_memorystatus.h).
+  struct MemlimitProperties {
+    int32_t memlimit_active;
+    uint32_t memlimit_active_attr;
+    int32_t memlimit_inactive;
+    uint32_t memlimit_inactive_attr;
+  };
+  static_assert(sizeof(MemlimitProperties) == 16);
+
   auto lookup = [](int32_t target) -> Proc* {
     Proc* p = target == self().pid ? &self() : by_pid(target);
     return (p && !p->exited) ? p : nullptr;
   };
   switch (cmd) {
-    case MemoryStatus::kCmdGetPriorityList:
+    case MemoryStatus::kCmdGetPriorityList: {
+      if (!may_control()) return trap::Sys::fail(d::EPERM_);
+      PriorityEntry entries[kMaxProcs];
+      size_t count = 0;
+      {
+        shm::Hold h(g->lock);
+        for (int i = 0; i < kMaxProcs; ++i) {
+          const Proc& p = g->procs[i];
+          if (!p.used || p.pid <= 0 || p.exited) continue;
+          const int32_t prio = (p.memstat.state & MemoryStatus::kEffectiveInit)
+                                   ? p.memstat.effective_priority
+                                   : MemoryStatus::kPrioDefault;
+          const int32_t limit = (p.memstat.state & MemoryStatus::kMemlimitSet)
+                                    ? p.memstat.memlimit_active
+                                    : -1;
+          entries[count++] = {p.pid, prio, p.memstat.user_data, limit, p.memstat.state};
+        }
+      }
+      const uint64_t total_bytes = static_cast<uint64_t>(count) * sizeof(PriorityEntry);
+      if (!buffer || buffersize == 0) return trap::Sys::ok(total_bytes);
+      const size_t fit = std::min<size_t>(buffersize / sizeof(PriorityEntry), count);
+      const uint64_t out_bytes = static_cast<uint64_t>(fit) * sizeof(PriorityEntry);
+      if (out_bytes && !trap::copy_out(buffer, entries, static_cast<size_t>(out_bytes)))
+        return trap::Sys::fail(d::EFAULT_);
+      return trap::Sys::ok(out_bytes);
+    }
+
     case MemoryStatus::kCmdGetJetsamSnapshot:
       return trap::Sys::ok(0);
+
+    case MemoryStatus::kCmdSetMemlimitProperties: {
+      if (!may_control()) return trap::Sys::fail(d::EPERM_);
+      if (pid == 1) return trap::Sys::fail(d::EPERM_);
+      if (pid == 0 || !buffer || buffersize != sizeof(MemlimitProperties))
+        return trap::Sys::fail(d::EINVAL_);
+      MemlimitProperties props{};
+      if (!trap::copy_in(&props, buffer, sizeof props)) return trap::Sys::fail(d::EFAULT_);
+      shm::Hold h(g->lock);
+      Proc* p = lookup(pid);
+      if (!p) return trap::Sys::fail(d::ESRCH_);
+      p->memstat.memlimit_active = props.memlimit_active;
+      p->memstat.memlimit_inactive = props.memlimit_inactive;
+      p->memstat.state |= MemoryStatus::kMemlimitSet;
+      return trap::Sys::ok(0);
+    }
 
     case MemoryStatus::kCmdSetPriorityProperties: {
       if (!may_control()) return trap::Sys::fail(d::EPERM_);
@@ -5782,6 +5982,10 @@ int task_suspend_resume(int task, bool suspend) {
   }
   trap::Sys r = suspend_resume(pid, suspend);
   return r.err ? 4 : 0;
+}
+
+bool safe_mode_active() {
+  return g && g->sb_tweak_crashes.load(std::memory_order_acquire) >= 2;
 }
 
 }  // namespace idroid::proc
