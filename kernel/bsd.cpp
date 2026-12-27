@@ -43,6 +43,7 @@
 
 #include "avc.h"
 #include "bluetooth.h"
+#include "pthread_cancel.h"
 #include "video_surface.h"
 #include "bsd_aio.h"
 #include "bsd_lock.h"
@@ -605,22 +606,33 @@ int reopen_last_slot(int path, int flags) {
   return result;
 }
 
+// Issues a potentially blocking open via the zero-window cancelable syscall helper when
+// inside an active CancelPointGuard (open/openat), keeping nonblocking and _nocancel
+// opens on ordinary libc open().
+int cancelable_open(const char* name, int flags, mode_t mode = 0) {
+  if (!(flags & (O_NONBLOCK | O_PATH | O_DIRECTORY)) && pthread_cancel::use_cancel_syscall()) {
+    return static_cast<int>(pthread_cancel::raw_or_cancel(
+        SYS_openat, AT_FDCWD, reinterpret_cast<long>(name), flags, static_cast<long>(mode)));
+  }
+  return open(name, flags, mode);
+}
+
 // open(), telling an FSEvents watcher whether it made the file, which a look beforehand cannot:
 // another process may make or remove it in between. created is the caller's guess, tried first and
 // kept where nobody watches or only the host could tell.
 int open_telling(const char* name, int flags, mode_t mode, bool& created) {
   if (!(flags & O_CREAT) || (flags & (O_PATH | O_DIRECTORY)) || !fsevents::wanted(fsevents::kCreateFile) ||
       !strncmp(name, "/dev/", 5))
-    return open(name, flags, mode);
+    return cancelable_open(name, flags, mode);
   bool make = created || (flags & O_EXCL);
   for (int i = 0; i < 32; ++i, make = !make) {
     if (make) {
-      const int fd = open(name, flags | O_EXCL, mode);
+      const int fd = cancelable_open(name, flags | O_EXCL, mode);
       if (fd >= 0) created = true;
       if (fd >= 0 || errno != EEXIST || (flags & O_EXCL)) return fd;
       continue;
     }
-    const int fd = open(name, flags & ~O_CREAT);
+    const int fd = cancelable_open(name, flags & ~O_CREAT);
     if (fd < 0) {
       if (errno == ENOENT) continue;  // none, removed meanwhile, or a link to nothing
       return -1;
@@ -633,7 +645,7 @@ int open_telling(const char* name, int flags, mode_t mode, bool& created) {
     errno = EISDIR;
     return -1;
   }
-  return open(name, flags, mode);  // a link to nothing, which O_EXCL does not follow
+  return cancelable_open(name, flags, mode);  // a link to nothing, which O_EXCL does not follow
 }
 
 // For an ordinary destructive open, pin the inode before checking the
@@ -729,7 +741,7 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
   int fd;
   {
     threads::BlockingGuard bg(!(reopen & (O_NONBLOCK | O_PATH | O_DIRECTORY)));
-    fd = open(link, reopen);
+    fd = cancelable_open(link, reopen);
   }
   int error = errno;
   Hold hold(g_open_lock);
@@ -840,13 +852,20 @@ int wait_open(ThreadHost* th, int child, int receiver) {
     int result = proc::wait_helper(child, &status, true);
     if (result == child) return WIFEXITED(status) ? WEXITSTATUS(status) : EIO;
     if (result < 0 && errno != EINTR) return errno;
-    if (guest_signal_has_pending(th)) {
+    if (guest_signal_has_pending(th) ||
+        (th && pthread_cancel::should_cancel_active(&th->cancel_flags))) {
       kill(child, SIGKILL);
       while (proc::wait_helper(child, &status) < 0 && errno == EINTR) {}
       return EINTR;
     }
-    // Bound the gap if the signal arrived just before entering poll.
-    poll(&event, 1, 20);
+    // Bound the gap if a guest signal arrived just before entering poll.
+    if (pthread_cancel::use_cancel_syscall()) {
+      timespec ts{0, 20000000L};
+      pthread_cancel::raw_or_cancel(SYS_ppoll, reinterpret_cast<long>(&event), 1,
+                                    reinterpret_cast<long>(&ts), 0, 0);
+    } else {
+      poll(&event, 1, 20);
+    }
   }
 }
 
@@ -1016,7 +1035,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
       return Sys::fail(d::EACCES_);
     threads::BlockingGuard bg(!(lflags & O_NONBLOCK));
     forced_cloexec = true;
-    return host(open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (lflags & O_NONBLOCK)));
+    return host(cancelable_open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (lflags & O_NONBLOCK)));
   }
   // Android creates a fresh report for one confirmed check. Never open a guest-provided
   // path, create the file here, or allow later writes to follow a replacement.
@@ -2460,7 +2479,7 @@ uint32_t* cv_useq(uint64_t cv) {
 
 Sys psynch_mutexdrop(uint64_t m);
 
-Sys psynch_cvwait(const uint64_t* a) {
+Sys psynch_cvwait(ThreadHost* th, const uint64_t* a) {
   // (cv, cvlsgen, cvugen, mutex, mugen, flags, sec, nsec)
   uint32_t* u = cv_useq(a[0]);
   if (!u) return Sys::fail(d::EFAULT_);
@@ -2471,8 +2490,15 @@ Sys psynch_cvwait(const uint64_t* a) {
   // A mutex passed in had waiters when libpthread released it: the kernel hands it on
   // (XNU's mutexdrop) before the waiter sleeps.
   if (a[3]) psynch_mutexdrop(a[3]);
+  // XNU calls __pthread_testcancel(0) in psynch_cvwait: clear UT_NOTCANCELPT and abort
+  // immediately if cancellation is pending and enabled (after handing off the mutex).
+  pthread_cancel::CancelPointGuard cancel_guard(th ? &th->cancel_flags : nullptr);
+  if (cancel_guard.should_cancel_now()) return Sys::fail(d::EINTR_);
   threads::BlockingGuard bg;
-  long r = syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, nullptr, 0);
+  long r = pthread_cancel::use_cancel_syscall()
+               ? pthread_cancel::raw_or_cancel(SYS_futex, reinterpret_cast<long>(u), FUTEX_WAIT,
+                                               static_cast<long>(seen), reinterpret_cast<long>(tp), 0, 0)
+               : syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, nullptr, 0);
   if (r < 0 && errno == EFAULT) return Sys::fail(d::EFAULT_);
   if (r < 0 && errno == ETIMEDOUT) return Sys::fail(d::ETIMEDOUT_);
   return Sys::fail(d::EINTR_);
@@ -3365,7 +3391,7 @@ int32_t ulock_waiter_leave(uint64_t addr) {
   return left;
 }
 
-Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
+Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
   bool is64 = ulock_64(type);
@@ -3414,10 +3440,19 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
       err = EAGAIN;
     }
   }
+  if (did_futex && (op & pthread_cancel::kUlfWaitCancelPoint) && th &&
+      pthread_cancel::should_cancel_active(&th->cancel_flags)) {
+    did_futex = false;
+    err = EINTR;
+  }
   if (did_futex) {
     threads::BlockingGuard bg;
-    long r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
-                     static_cast<uint32_t>(value), tp, 0, 0);
+    const int fop = shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE;
+    long r = pthread_cancel::use_cancel_syscall()
+                 ? pthread_cancel::raw_or_cancel(SYS_futex, static_cast<long>(addr), fop,
+                                                 static_cast<long>(static_cast<uint32_t>(value)),
+                                                 reinterpret_cast<long>(tp), 0, 0)
+                 : syscall(SYS_futex, addr, fop, static_cast<uint32_t>(value), tp, 0, 0);
     err = r < 0 ? errno : 0;
   }
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
@@ -3790,7 +3825,11 @@ __attribute__((noinline)) static Sys read_watcher(uint64_t watcher, int fd, uint
   // The doorbell is left for settle, so two readers waiting both look.
   auto wait = [](int f) {
     char bell;
-    return recv(f, &bell, sizeof bell, MSG_PEEK) < 0 ? errno : 0;
+    ssize_t r = pthread_cancel::use_cancel_syscall()
+                    ? pthread_cancel::raw_or_cancel(SYS_recvfrom, f, reinterpret_cast<long>(&bell),
+                                                    sizeof bell, MSG_PEEK, 0, 0)
+                    : recv(f, &bell, sizeof bell, MSG_PEEK);
+    return r < 0 ? errno : 0;
   };
   const long n = fsevents::read_events(watcher, pin.fd, addr, len, &e, wait, put, fsevents::settle);
   return n < 0 ? Sys::fail(e) : Sys::ok(static_cast<uint64_t>(n));
@@ -3829,9 +3868,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const int fd = static_cast<int>(a[0]);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
-      ssize_t r = read(fd, gp<void>(a[1]), a[2]);
-      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
-        r = read(fd, gp<void>(a[1]), a[2]);
+      auto do_read = [&] {
+        return pthread_cancel::use_cancel_syscall()
+                   ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                         SYS_read, fd, static_cast<long>(a[1]), static_cast<long>(a[2])))
+                   : read(fd, gp<void>(a[1]), a[2]);
+      };
+      ssize_t r = do_read();
+      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = do_read();
       return transfer(a[0], false, host(r));
     }
     case B_write: case B_write_nocancel: case B_guarded_write_np: {
@@ -3866,8 +3910,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       if (net_tcp_unconnected(fd)) return Sys::fail(d::err(ENOTCONN));
       long r = nosigpipe_write(
-          fd, [&] { return write(fd, buf, len); },
-          [&] { return send(fd, buf, len, MSG_NOSIGNAL); },
+          fd,
+          [&] {
+            return pthread_cancel::use_cancel_syscall()
+                       ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                             SYS_write, fd, reinterpret_cast<long>(buf), static_cast<long>(len)))
+                       : write(fd, buf, len);
+          },
+          [&] {
+            return pthread_cancel::use_cancel_syscall()
+                       ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                             SYS_sendto, fd, reinterpret_cast<long>(buf), static_cast<long>(len),
+                             MSG_NOSIGNAL, 0, 0))
+                       : send(fd, buf, len, MSG_NOSIGNAL);
+          },
           [len](size_t written) { return written < len; });
       if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) && len > 0) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
@@ -3921,12 +3977,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
-      ssize_t r = readv(fd, iovs, cnt);
+      auto do_readv = [&] {
+        return pthread_cancel::use_cancel_syscall()
+                   ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                         SYS_readv, fd, reinterpret_cast<long>(iovs), cnt))
+                   : readv(fd, iovs, cnt);
+      };
+      ssize_t r = do_readv();
       if (r < 0 && errno == EFAULT) {
         bool hit = false;
         for (int i = 0; i < cnt; ++i)
           hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
-        if (hit) r = readv(fd, iovs, cnt);
+        if (hit) r = do_readv();
       }
       return transfer(a[0], false, host(r));
     }
@@ -3980,12 +4042,21 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return transfer(
           fd, true,
           host(nosigpipe_write(
-              fd, [&] { return writev(fd, iovs, count); },
+              fd,
+              [&] {
+                return pthread_cancel::use_cancel_syscall()
+                           ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                                 SYS_writev, fd, reinterpret_cast<long>(iovs), count))
+                           : writev(fd, iovs, count);
+              },
               [&] {
                 msghdr msg{};
                 msg.msg_iov = iovs;
                 msg.msg_iovlen = static_cast<size_t>(count);
-                return sendmsg(fd, &msg, MSG_NOSIGNAL);
+                return pthread_cancel::use_cancel_syscall()
+                           ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                                 SYS_sendmsg, fd, reinterpret_cast<long>(&msg), MSG_NOSIGNAL))
+                           : sendmsg(fd, &msg, MSG_NOSIGNAL);
               },
               short_write)));
     }
@@ -4808,7 +4879,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return err ? Sys::fail(err) : Sys::ok();
     }
     case B___sigwait: case B___sigwait_nocancel: {
-      int err = guest_sigwait(c.th, a[0], a[1]);
+      int err = guest_sigwait(c.th, a[0], a[1], n == B___sigwait);
       return err ? Sys::fail(err) : Sys::ok();
     }
     case B_kill: return proc::kill(c, a);
@@ -4821,6 +4892,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
       return Sys::ok();
+    case B___pthread_markcancel:
+      return thread_markcancel_port(static_cast<uint32_t>(a[0])) ? Sys::ok() : Sys::fail(d::ESRCH_);
+    case B___disable_threadsignal:
+      // A thread on its way out (pthread_exit) calls this before its cleanup handlers run: XNU
+      // then sets UT_CANCELDISABLE, or a cancellation point in a handler would cancel the thread
+      // again. (Its UT_NO_SIGMASK, no more signals for the thread, is not kept here.)
+      if (c.th) pthread_cancel::canceled(&c.th->cancel_flags, pthread_cancel::kActionDisable);
+      return Sys::ok();
+    case B___pthread_canceled:
+      return (c.th && pthread_cancel::canceled(&c.th->cancel_flags, static_cast<int32_t>(a[0])))
+                 ? Sys::ok()
+                 : Sys::fail(d::EINVAL_);
 
     case B_shared_region_check_np:
       // -1 (DYLD_VM_END_MWL): dyld is done with map_with_linking_np.
@@ -5209,18 +5292,28 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           ns = nsec > INT64_MAX - s ? INT64_MAX : s + nsec;
         }
       }
+      // XNU enters the cancellation point in __semwait_signal after signaling mutex_sem
+      // and only aborts when the wait would actually block (an already-signaled cond_sem
+      // consumes its token and returns 0, and an invalid cond_sem returns EINVAL).
+      pthread_cancel::CancelPointGuard cancel_guard(
+          n == B___semwait_signal && c.th ? &c.th->cancel_flags : nullptr);
       if (cond) {
-        uint64_t kr = ipc::semaphore_wait(cond, ns);
+        uint64_t kr = ipc::semaphore_wait(cond, ns, std::nullopt, n == B___semwait_signal ? c.th : nullptr);
         if (kr == 0) return Sys::ok();
         if (kr == 49) return Sys::fail(d::ETIMEDOUT_);
-        // KERN_ABORTED: a signal ended the wait, which XNU reports as EINTR; a
-        // destroyed semaphore is EINVAL.
+        // KERN_ABORTED: a signal or cancellation ended the wait, which XNU reports as EINTR;
+        // a destroyed semaphore is EINVAL.
         return Sys::fail(kr == 14 ? d::EINTR_ : d::EINVAL_);
       }
       if (ns > 0) {
+        if (cancel_guard.should_cancel_now()) return Sys::fail(d::EINTR_);
         struct timespec ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
-        threads::BlockingGuard bg;
-        if (nanosleep(&ts, nullptr) < 0 && errno == EINTR) return Sys::fail(d::EINTR_);
+        if (n == B___semwait_signal && c.th) {
+          if (guest_cancelable_sleep(c.th, &ts)) return Sys::fail(d::EINTR_);
+        } else {
+          threads::BlockingGuard bg;
+          if (nanosleep(&ts, nullptr) < 0 && errno == EINTR) return Sys::fail(d::EINTR_);
+        }
       }
       return Sys::fail(d::ETIMEDOUT_);
     }
@@ -5239,15 +5332,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_psynch_mutexwait: return psynch_mutexwait(a[0]);
     case B_psynch_mutexdrop: return psynch_mutexdrop(a[0]);
-    case B_psynch_cvwait: return psynch_cvwait(a);
+    case B_psynch_cvwait: return psynch_cvwait(c.th, a);
     case B_psynch_cvsignal: return psynch_cvsignal(a);
     case B_psynch_cvbroad: return psynch_cvwake(a[0], true);
     case B_psynch_cvclrprepost: return Sys::ok(0);
     case B_psynch_rw_rdlock: return psynch_rw_lock(0, a);
     case B_psynch_rw_wrlock: return psynch_rw_lock(1, a);
     case B_psynch_rw_unlock: return psynch_rw_unlock(a);
-    case B_ulock_wait: return do_ulock_wait(static_cast<uint32_t>(a[0]), a[1], a[2], a[3] * 1000);
-    case B_ulock_wait2: return do_ulock_wait(static_cast<uint32_t>(a[0]), a[1], a[2], a[3]);
+    case B_ulock_wait: return do_ulock_wait(c.th, static_cast<uint32_t>(a[0]), a[1], a[2], a[3] * 1000);
+    case B_ulock_wait2: return do_ulock_wait(c.th, static_cast<uint32_t>(a[0]), a[1], a[2], a[3]);
     case B_ulock_wake: return do_ulock_wake(static_cast<uint32_t>(a[0]), a[1]);
     case B_mach_eventlink_signal: return eventlink_result(ipc::eventlink_signal(static_cast<uint32_t>(a[0])), 0);
     case B_mach_eventlink_wait_until: return eventlink_wait_trap(a, false);
@@ -5491,7 +5584,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           },
           kLogFd,
       };
-      if (bsd_aio::call(n, a, &r, kAioOps)) return r;
+      if (bsd_aio::call(n, a, &r, kAioOps, c.th)) return r;
       ILOG(kMissing, "bsd %s (%d)", bsd_name(n), n);
       return Sys::fail(d::ENOSYS_);
     }

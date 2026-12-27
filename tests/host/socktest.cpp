@@ -49,6 +49,7 @@
 #include "../../kernel/path.h"
 #include "../../kernel/network_route.h"
 #include "../../kernel/proc.h"
+#include "../../kernel/pthread_cancel.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/tcp_endpoints.h"
@@ -2928,6 +2929,73 @@ int main() {
       check("out-of-order traceroute Time Exceeded replies match Linux quoted ICMP headers", ooo_ok);
       for (int i = 0; i < 3 && readable(icmp_fd, 200); ++i) {
         call(B_recvfrom, {static_cast<uint64_t>(icmp_fd), G(kData), 128, 0, 0, 0});
+      }
+
+      // Verify IPv4 ICMP recvfrom/recvmsg route both blocking recvmsg calls (initial and
+      // retry after transient socket error) through the cancellation-aware syscall helper,
+      // while leaving the nonblocking MSG_ERRQUEUE probe and _nocancel calls untouched.
+      {
+        static int s_icmp_cancel_calls = 0;
+        static int s_icmp_cancel_mode = 0;  // 0: immediate -EINTR, 1: -ECONNREFUSED then -EINTR
+        auto fake_cancel_syscall = [](const uint32_t*, long num, long, long, long flags,
+                                      long, long, long) -> long {
+          if (num != SYS_recvmsg || (flags & MSG_ERRQUEUE) != 0) return -EINVAL;
+          const int call_no = ++s_icmp_cancel_calls;
+          if (s_icmp_cancel_mode == 1 && call_no == 1) return -ECONNREFUSED;
+          return -EINTR;
+        };
+        idroid::pthread_cancel::g_cancel_syscall = fake_cancel_syscall;
+        uint32_t cflags = idroid::pthread_cancel::kInitialFlags;
+
+        // Initial blocking recvmsg inside CancelPointGuard via recvfrom.
+        s_icmp_cancel_calls = 0;
+        s_icmp_cancel_mode = 0;
+        {
+          idroid::pthread_cancel::CancelPointGuard g(&cflags);
+          r = call(B_recvfrom, {static_cast<uint64_t>(icmp_fd), G(kData), 128, 0, 0, 0});
+        }
+        check("ICMPv4 recvfrom routes initial recvmsg through cancel helper",
+              r.err == darwin::EINTR_ && s_icmp_cancel_calls == 1);
+
+        // Retry blocking recvmsg after ECONNREFUSED via recvfrom (MSG_ERRQUEUE probe bypasses).
+        s_icmp_cancel_calls = 0;
+        s_icmp_cancel_mode = 1;
+        {
+          idroid::pthread_cancel::CancelPointGuard g(&cflags);
+          r = call(B_recvfrom, {static_cast<uint64_t>(icmp_fd), G(kData), 128, 0, 0, 0});
+        }
+        check("ICMPv4 recvfrom routes retry recvmsg through cancel helper",
+              r.err == darwin::EINTR_ && s_icmp_cancel_calls == 2);
+
+        // Same retry coverage through B_recvmsg.
+        struct DarwinIovec { uint64_t base; uint64_t len; } iov = {G(kData), 128};
+        struct DarwinMsghdr {
+          uint64_t name; uint32_t name_len; uint32_t pad0;
+          uint64_t iov; int32_t iovlen; uint32_t pad1;
+          uint64_t control; uint32_t control_len; uint32_t flags;
+        } hdr = {};
+        memcpy(gmem + kLen, &iov, sizeof iov);
+        hdr.iov = G(kLen);
+        hdr.iovlen = 1;
+        memcpy(gmem + kLen + 64, &hdr, sizeof hdr);
+        s_icmp_cancel_calls = 0;
+        s_icmp_cancel_mode = 1;
+        {
+          idroid::pthread_cancel::CancelPointGuard g(&cflags);
+          r = call(B_recvmsg, {static_cast<uint64_t>(icmp_fd), G(kLen + 64), 0});
+        }
+        check("ICMPv4 recvmsg routes initial and retry recvmsg through cancel helper",
+              r.err == darwin::EINTR_ && s_icmp_cancel_calls == 2);
+
+        // Non-cancelable (_nocancel, outside CancelPointGuard) must bypass cancel helper.
+        s_icmp_cancel_calls = 0;
+        s_icmp_cancel_mode = 0;
+        r = call(B_recvfrom_nocancel,
+                 {static_cast<uint64_t>(icmp_fd), G(kData), 128, 0x80 /*Darwin MSG_DONTWAIT*/, 0, 0});
+        check("ICMPv4 recvfrom_nocancel bypasses cancel helper",
+              r.err == darwin::EAGAIN_ && s_icmp_cancel_calls == 0);
+
+        idroid::pthread_cancel::g_cancel_syscall = nullptr;
       }
 
       trap::net_fd_closed(icmp_dup);

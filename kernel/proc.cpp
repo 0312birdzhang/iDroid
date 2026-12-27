@@ -17,6 +17,7 @@
 #include "iokit.h"
 #include "iosurface.h"
 #include "mig.h"
+#include "pthread_cancel.h"
 #include "readahead.h"
 #include "torch.h"
 #include "wifi.h"
@@ -28,6 +29,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -4926,7 +4928,11 @@ trap::Sys wait_child(int32_t selector, int options, int& st, ThreadHost* thread,
     }
     if (!live) return trap::Sys::fail(d::ECHILD_);
     if (options & WNOHANG) return trap::Sys::ok(0);
-    if (thread_ending() || guest_signal_has_pending(thread)) return trap::Sys::fail(d::EINTR_);
+    auto wait_interrupted = [thread]() {
+      return thread_ending() || guest_signal_has_pending(thread) ||
+             (thread && pthread_cancel::should_cancel_active(&thread->cancel_flags));
+    };
+    if (wait_interrupted()) return trap::Sys::fail(d::EINTR_);
     if (wait_host) {
       // A published, specific child can be waited for directly. Do not
       // consume its status here. A competing waiter may win, so recheck
@@ -4935,8 +4941,13 @@ trap::Sys wait_child(int32_t selector, int options, int& st, ThreadHost* thread,
       int flags = events | WNOWAIT;
       if (options & WUNTRACED) flags |= WSTOPPED;
       threads::BlockingGuard bg;
-      if (waitid(P_PID, static_cast<id_t>(wait_host), &info, flags) < 0) {
-        if (errno == EINTR && (thread_ending() || guest_signal_has_pending(thread))) return trap::Sys::fail(d::EINTR_);
+      const long wr = pthread_cancel::use_cancel_syscall()
+                          ? pthread_cancel::raw_or_cancel(SYS_waitid, P_PID,
+                                                          static_cast<long>(wait_host),
+                                                          reinterpret_cast<long>(&info), flags, 0)
+                          : waitid(P_PID, static_cast<id_t>(wait_host), &info, flags);
+      if (wr < 0) {
+        if (errno == EINTR && wait_interrupted()) return trap::Sys::fail(d::EINTR_);
         if (errno != EINTR && errno != ECHILD) return trap::Sys::fail(d::err(errno));
       }
       continue;

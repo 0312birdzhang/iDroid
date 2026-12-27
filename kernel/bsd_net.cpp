@@ -48,6 +48,7 @@
 #include "kevent.h"
 #include "log.h"
 #include "proc.h"
+#include "pthread_cancel.h"
 #include "threads.h"
 #include "torch.h"
 #include "wifi.h"
@@ -810,7 +811,13 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
   msg.msg_control = cbuf;
   msg.msg_controllen = sizeof cbuf;
 
-  ssize_t r = recvmsg(fd, &msg, flags | MSG_TRUNC);
+  auto do_recvmsg = [&] {
+    return pthread_cancel::use_cancel_syscall()
+               ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                     SYS_recvmsg, fd, reinterpret_cast<long>(&msg), flags | MSG_TRUNC))
+               : recvmsg(fd, &msg, flags | MSG_TRUNC);
+  };
+  ssize_t r = do_recvmsg();
   int saved_err = r < 0 ? errno : 0;
   // When IP_RECVERR is enabled, an intermediate router's ICMP Time Exceeded sits in MSG_ERRQUEUE
   // and may also leave a pending socket error on normal recvmsg; check MSG_ERRQUEUE first.
@@ -886,7 +893,7 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
         saved_err == ECONNREFUSED || saved_err == EPROTO) {
       msg.msg_namelen = sizeof src_sa;
       msg.msg_controllen = sizeof cbuf;
-      r = recvmsg(fd, &msg, flags | MSG_TRUNC);
+      r = do_recvmsg();
       if (r < 0) saved_err = errno;
     }
     if (r < 0) {
@@ -3263,8 +3270,14 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     long r;
     {
       threads::BlockingGuard bg(send_mode.may_block);
-      r = sendmsg(fd, &msg, send_mode.host_flags);
-      if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, send_mode.host_flags);
+      auto do_sendmsg = [&] {
+        return pthread_cancel::use_cancel_syscall()
+                   ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                         SYS_sendmsg, fd, reinterpret_cast<long>(&msg), send_mode.host_flags))
+                   : sendmsg(fd, &msg, send_mode.host_flags);
+      };
+      r = do_sendmsg();
+      if (r < 0 && !h.name && net_lo_reconnect(fd)) r = do_sendmsg();
     }
     finish_socket_epipe(send_mode, r);
     return send_result(fd, peer, h.name != 0, dgram, r, size);
@@ -3321,7 +3334,13 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   ssize_t r;
   {
     threads::BlockingGuard bg(!(flags & MSG_DONTWAIT) && threads::fd_may_block(fd));
-    r = recvmsg(fd, &msg, flags);
+    auto do_recvmsg = [&] {
+      return pthread_cancel::use_cancel_syscall()
+                 ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                       SYS_recvmsg, fd, reinterpret_cast<long>(&msg), flags))
+                 : recvmsg(fd, &msg, flags);
+    };
+    r = do_recvmsg();
     if (r < 0 && errno == EFAULT) {
       bool prepared = false;
       for (int32_t i = 0; i < h.count; ++i) {
@@ -3329,7 +3348,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
             memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
           prepared = true;
       }
-      if (prepared) r = recvmsg(fd, &msg, flags);
+      if (prepared) r = do_recvmsg();
     }
   }
   if (r < 0) return Sys::fail(d::err(errno));
@@ -3558,7 +3577,11 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
       return Sys::fail(d::EFAULT_);
   }
   Address peer;
-  int conn = accept(fd, peer.ptr(), &peer.len);
+  int conn = pthread_cancel::use_cancel_syscall()
+                 ? static_cast<int>(pthread_cancel::raw_or_cancel(
+                       SYS_accept, fd, reinterpret_cast<long>(peer.ptr()),
+                       reinterpret_cast<long>(&peer.len)))
+                 : accept(fd, peer.ptr(), &peer.len);
   if (conn < 0) return Sys::fail(d::err(errno));
   // Through the loopback interface everything is the device's own, whatever address it used.
   char dev[16] = {};
@@ -3637,9 +3660,12 @@ Sys connect_socket(int fd, Address& dst) {
   int connect_err = 0;
   {
     threads::BlockingGuard bg(threads::fd_may_block(fd));
-    int rc = connect(fd, dst.ptr(), dst.len);
-    if (rc < 0) connect_err = errno;
-    result = rc < 0 ? Sys::fail(d::err(connect_err)) : Sys::ok();
+    long r = pthread_cancel::use_cancel_syscall()
+                 ? pthread_cancel::raw_or_cancel(SYS_connect, fd, reinterpret_cast<long>(dst.ptr()),
+                                                 dst.len)
+                 : connect(fd, dst.ptr(), dst.len);
+    if (r < 0) connect_err = errno;
+    result = r < 0 ? Sys::fail(d::err(connect_err)) : Sys::ok();
   }
   const bool inet = dst.storage.ss_family == AF_INET || dst.storage.ss_family == AF_INET6;
   if (!result.err || result.err == d::EINPROGRESS_) {
@@ -6046,9 +6072,13 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           const bool icmp6_rx = is_icmp_v6_fd(fd);
           const int rflags = message_flags(a[3]);
           auto receive = [&] {
-            return recvfrom(fd, reinterpret_cast<void*>(a[1]), a[2], rflags,
-                            (dst || icmp6_rx) ? addr.ptr() : nullptr,
-                            (dst || icmp6_rx) ? &addr.len : nullptr);
+            sockaddr* sa = (dst || icmp6_rx) ? addr.ptr() : nullptr;
+            socklen_t* salen = (dst || icmp6_rx) ? &addr.len : nullptr;
+            return pthread_cancel::use_cancel_syscall()
+                       ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                             SYS_recvfrom, fd, static_cast<long>(a[1]), static_cast<long>(a[2]),
+                             rflags, reinterpret_cast<long>(sa), reinterpret_cast<long>(salen)))
+                       : recvfrom(fd, reinterpret_cast<void*>(a[1]), a[2], rflags, sa, salen);
           };
           {
             threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
@@ -6156,10 +6186,19 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           msg.msg_iovlen = 1;
           msg.msg_control = control.data();
           msg.msg_controllen = control.size();
-          return sendmsg(fd, &msg, send_mode.host_flags);
+          return pthread_cancel::use_cancel_syscall()
+                     ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                           SYS_sendmsg, fd, reinterpret_cast<long>(&msg), send_mode.host_flags))
+                     : sendmsg(fd, &msg, send_mode.host_flags);
         }
-        return sendto(fd, reinterpret_cast<void*>(a[1]), a[2], send_mode.host_flags,
-                      a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
+        sockaddr* sa = a[4] ? addr.ptr() : nullptr;
+        socklen_t salen = a[4] ? addr.len : 0;
+        return pthread_cancel::use_cancel_syscall()
+                   ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                         SYS_sendto, fd, static_cast<long>(a[1]), static_cast<long>(a[2]),
+                         send_mode.host_flags, reinterpret_cast<long>(sa), salen))
+                   : sendto(fd, reinterpret_cast<void*>(a[1]), a[2], send_mode.host_flags, sa,
+                            salen);
       };
       long r = -1;
       if (!e) {

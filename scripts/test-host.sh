@@ -172,6 +172,7 @@ HOST_TESTS="
   fseventsidtest
   vmfixedclaimtest
   qosnicetest
+  pthreadcanceltest
   stacklayouttest
 "
 
@@ -373,6 +374,7 @@ if [ -x "$CXX" ]; then
   link_test keventactivetest tests/host/keventactivetest.cpp
   link_test fseventsidtest -Wl,--wrap=sendto tests/host/fseventsidtest.cpp "$OBJ/fsevents.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o"
   link_test qosnicetest    tests/host/qosnicetest.cpp
+  link_test pthreadcanceltest tests/host/pthreadcanceltest.cpp
   link_test stacklayouttest tests/host/stacklayouttest.cpp
   wait_pool
   rm -rf "$OBJ"
@@ -779,6 +781,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/qosnicetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/qosnicetest.cpp -o build/host/qosnicetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/pthreadcanceltest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/pthreadcanceltest.cpp -o build/host/pthreadcanceltest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/stacklayouttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
