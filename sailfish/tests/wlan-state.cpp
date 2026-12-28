@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../wlan-link.h"
+#include "../wifi-report.h"
 #include "../../kernel/wlan_state.h"
 #include "../../kernel/wifi_ioctl.h"
 #include <QtEndian>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QCoreApplication>
+#include <QLocalServer>
+#include <QTest>
 #include <net/if.h>
 #include <cassert>
 
 static QByteArray guestRoot;
 namespace idroid::path { const char* root() { return guestRoot.constData(); } }
 
-int main() {
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
     QTemporaryDir dir;
     assert(dir.isValid());
     guestRoot = dir.path().toUtf8() + "/root";
@@ -24,6 +29,19 @@ int main() {
     const QByteArray wireless("Inter-| sta\n face | Quality\n lo: 0000 70. -54. -256 0 0 0 0 0 0 0\n");
     const auto data = WlanLink::snapshot(props, wireless);
     assert(data.size() == 192);
+    const auto wire = WifiReport::encode(data, 0xffffff00u, 0xc0000201u, 3, true, 7);
+    assert(wire.size() == 664 && wire.startsWith("IDWF"));
+    assert(wire.mid(4, 16).toHex() == "0100000001000000caffffff6c090000");
+    assert(wire.mid(24, 12).toHex() == "7f000001ffffff00c0000201");
+    assert(wire[36] == 4 && wire.mid(40, 4) == "Test");
+    assert(wire.mid(72, 7).toHex() == "02112233445503");
+    assert(wire.mid(80, 8) == QByteArray(8, 0));
+    assert(wire.mid(88, 12).toHex() == "494457530700000001000000");
+    assert(wire.mid(100, 8) == wire.mid(12, 8) && wire.mid(110, 6).toHex() == "030454657374");
+    assert(wire.mid(144, 6) == wire.mid(72, 6));
+    auto offline = WifiReport::encode({}, 0, 0, 0, false, 8);
+    assert(offline.size() == 100 && offline.mid(4, 84) == QByteArray(84, 0));
+    assert(WifiReport::encode(data.left(64), 0, 0, 0, true, 9).size() == 100);
     QFile file(dir.path() + "/wlan-state");
     assert(file.open(QIODevice::WriteOnly));
     assert(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
@@ -58,4 +76,34 @@ int main() {
     const auto unsignedRssi = WlanLink::snapshot(props, wrapped);
     assert(unsignedRssi.size() == 192 && qFromBigEndian<qint32>(
         reinterpret_cast<const uchar*>(unsignedRssi.constData() + 48)) == -54);
+
+    // Use a missing system bus to force the offline reply without contacting ConnMan.
+    qputenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + dir.path().toUtf8() + "/missing");
+    QLocalServer server;
+    assert(server.listen(dir.path() + "/wifi.sock"));
+    WlanLink bridge;
+    bool started = false;
+    bridge.start(dir.path(), [&] { started = true; }, server.fullServerName());
+    for (int n = 0; !server.hasPendingConnections() && n < 200; ++n) QTest::qWait(10);
+    auto* peer = server.nextPendingConnection();
+    assert(peer && started);
+    auto read = [](QLocalSocket* socket) {
+        for (int n = 0; socket->bytesAvailable() < 100 && n < 200; ++n) QTest::qWait(10);
+        auto packet = socket->readAll();
+        assert(packet.size() == 100 && packet.startsWith("IDWF") && packet.mid(88, 4) == "IDWS");
+        return packet;
+    };
+    auto first = read(peer);
+    peer->write("IDWC", 4);
+    QTest::qWait(50);
+    assert(!peer->bytesAvailable());
+    peer->write(QByteArray::fromHex("010000000100000000000000"));
+    auto second = read(peer);
+    assert(first[92] != second[92]);
+    peer->abort();
+    for (int n = 0; !server.hasPendingConnections() && n < 200; ++n) QTest::qWait(10);
+    peer = server.nextPendingConnection();
+    assert(peer && read(peer) == second);
+    bridge.stop();
+    assert(file.exists());
 }

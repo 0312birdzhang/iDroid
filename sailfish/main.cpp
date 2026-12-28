@@ -910,7 +910,15 @@ private:
             environment.remove("IDROID_IAP_IN");
             qWarning("BlueZ radio unavailable");
         }
-        if (environment.value("IDROID_WIFI") == "1" && qgetenv("IDROID_WIFI_TRACE") == "1") {
+        const bool useWifi = environment.value("IDROID_WIFI") == "1";
+        QString wifiPath;
+        if (useWifi && runtimeDirectory && runtimeDirectory->isValid() && qgetenv("IDROID_WIFI_WIF1") != "1") {
+            wifiPath = QDir(runtimeDirectory->path()).filePath("wifi.sock");
+            arguments << "--wifi-socket" << wifiPath;
+            // Select the upstream event socket as well as its ioctl handler.
+            environment.remove("IDROID_WIFI");
+        }
+        if (useWifi && qgetenv("IDROID_WIFI_TRACE") == "1") {
             arguments << "--log" << "missing" << "--only" << "wifid";
         }
         arguments << QStringLiteral("/sbin/launchd");
@@ -938,7 +946,7 @@ private:
             hardware.start(batteryPath, watch, phone && QSettings().value("hardware/cellular", false).toBool());
             requestUpdate();
         };
-        if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware, boot);
+        if (useWifi) wlan.start(firmware, boot, wifiPath);
         else boot();
     }
 

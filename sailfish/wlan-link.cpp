@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wlan-link.h"
+#include "wifi-report.h"
+#include <sys/socket.h>
+#include <unistd.h>
 #include <QtDBus>
 #include <QFile>
 #include <QRegularExpression>
@@ -71,15 +74,56 @@ QByteArray WlanLink::snapshot(const QVariantMap& service, const QByteArray& wire
     return data + row + QByteArray(64, 0);
 }
 
+WlanLink::WlanLink() {
+    reconnect.setInterval(500);
+    wifi.setReadBufferSize(1024);
+    connect(&reconnect, &QTimer::timeout, this, &WlanLink::connectWifi);
+    connect(&wifi, &QLocalSocket::connected, this, [this] {
+        ucred peer{};
+        socklen_t len = sizeof peer;
+        if (getsockopt(wifi.socketDescriptor(), SOL_SOCKET, SO_PEERCRED, &peer, &len) || peer.uid != getuid()) {
+            wifi.abort();
+            return;
+        }
+        reconnect.stop();
+        publish();
+    });
+    connect(&wifi, &QLocalSocket::disconnected, this, [this] {
+        if (!endpoint.isEmpty()) reconnect.start();
+    });
+    connect(&wifi, &QLocalSocket::readyRead, this, [this] {
+        while (wifi.bytesAvailable() >= 16) {
+            const auto command = wifi.read(16);
+            if (!command.startsWith("IDWC")) { wifi.abort(); return; }
+            const auto* bytes = reinterpret_cast<const uchar*>(command.constData());
+            if (qFromLittleEndian<quint32>(bytes + 8) == 1) refresh();
+        }
+    });
+}
+
+void WlanLink::connectWifi() {
+    if (wifi.state() == QLocalSocket::UnconnectedState && !endpoint.isEmpty()) wifi.connectToServer(endpoint);
+}
+
+void WlanLink::publish() {
+    if (wifi.state() == QLocalSocket::ConnectedState && !report.isEmpty() && wifi.bytesToWrite() < 4096)
+        wifi.write(report);
+}
+
 void WlanLink::refresh() {
+    if (refreshing) return;
+    refreshing = true;
     const auto request = QDBusMessage::createMethodCall("net.connman", "/", "net.connman.Manager", "GetServices");
     auto watcher = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(request, 2500), this);
     const auto epoch = ++generation;
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, epoch](QDBusPendingCallWatcher* call) {
+    const auto finish = [this, epoch](QDBusPendingCallWatcher* call) {
         call->deleteLater();
-        if (epoch != generation) return;
+        if (epoch != generation || !refreshing) return;
+        refreshing = false;
         const auto reply = call->reply();
         auto data = snapshot({});
+        QVariantMap associated;
+        bool powered = false;
         if (reply.signature() == "a(oa{sv})") {
             const auto args = reply.arguments().first().value<QDBusArgument>();
             args.beginArray();
@@ -89,31 +133,57 @@ void WlanLink::refresh() {
                 args.beginStructure();
                 args >> object >> props;
                 args.endStructure();
-                if (!data.at(4)) data = snapshot(props);
+                if (props.value("Type").toString() != "wifi") continue;
+                powered = true;
+                if (!data.at(4)) {
+                    data = snapshot(props);
+                    if (data.at(4)) associated = props;
+                }
             }
             args.endArray();
         }
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
-            file.write(data) != data.size() || !file.commit()) qWarning("Cannot publish guest Wi-Fi state");
+        if (!endpoint.isEmpty()) {
+            const auto ip = qdbus_cast<QVariantMap>(associated.value("IPv4"));
+            const auto security = associated.value("Security").toStringList();
+            const uchar mode = security.contains("sae") ? 4 : security.contains("psk") ? 3 :
+                security.contains("ieee8021x") ? 5 : security.contains("wep") ? 2 : security.contains("none") ? 1 : 0;
+            report = WifiReport::encode(data, QHostAddress(ip.value("Netmask").toString()).toIPv4Address(),
+                QHostAddress(ip.value("Gateway").toString()).toIPv4Address(), mode, powered, ++sequence);
+            publish();
+        } else {
+            QSaveFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+                file.write(data) != data.size() || !file.commit()) qWarning("Cannot publish guest Wi-Fi state");
+        }
         // Even an offline reply or the 2.5 s D-Bus timeout must allow boot.
         std::function<void()> ready;
         ready.swap(firstReply);
         if (ready) ready();
-    });
+    };
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, finish);
+    // Qt may finish a call synchronously when there is no system bus.
+    if (watcher->isFinished()) finish(watcher);
 }
 
-void WlanLink::start(const QString& firmware, std::function<void()> ready) {
+void WlanLink::start(const QString& firmware, std::function<void()> ready, const QString& socket) {
     stop();
     firstReply.swap(ready);
-    path = firmware + "/wlan-state";
-    QFile::remove(path);
+    endpoint = socket;
+    if (endpoint.isEmpty()) {
+        path = firmware + "/wlan-state";
+        QFile::remove(path);
+    } else reconnect.start();
     connect(&timer, &QTimer::timeout, this, &WlanLink::refresh, Qt::UniqueConnection);
     refresh();
     timer.start(5000);
 }
 
 void WlanLink::stop() {
+    reconnect.stop();
+    endpoint.clear();
+    wifi.abort();
+    report.clear();
+    refreshing = false;
     firstReply = {};
     ++generation;
     timer.stop();

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.13.0
-Release:    2
+Release:    3
 Summary:    iFish - iDroid client for Sailfish OS
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -125,6 +125,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Tue Dec 29 2026 iFish - 0.13.0-3
+- Feed the upstream Wi-Fi control link from ConnMan for the experimental CarPlay boot.
+
 * Tue Dec 29 2026 iFish - 0.13.0-2
 - Install the phone layout, camera, Maps and Core Motion components from v0.13.0.
 - Add adaptive display, refresh rate, Dynamic Island, lock screen, signal and audio options.

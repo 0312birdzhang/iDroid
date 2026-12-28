@@ -42,7 +42,7 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-2.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-3.aarch64.rpm
 rpm -qpi "$pkg"
 rpm -qpl "$pkg" | grep -E '/(idroid-daemon|fwprep|ikernel|bin/harbour-guest-panel|libgpuhost.so|native-gpu/.*)$'
 sha256sum "$pkg"
@@ -68,10 +68,10 @@ build/test-watch-panel
 
 ## 验证 CarPlay Wi-Fi 快照
 
-在 WSL 仓库根目录运行下面的测试。它用假的 ConnMan 属性和回环 IPv4 组装一个关联 BSS，再把快照交给内核的 WIF1 解码器和 `CURRENT_NETWORK` 查询，覆盖 RSSI 有符号值及 8 位回绕表示。它不会连接 Sailfish D-Bus，也不验证真实蓝牙或 CarPlay 接收端。
+在 WSL 仓库根目录运行下面的测试。用模拟 ConnMan 属性和回环 IPv4 验证 WIF1 与上游 IDWF、IDWS 记录，并用私有套接字验证离线、分段 IDWC 请求和重连。测试不涉及真实蓝牙或车机。
 
 ```bash
 g++ -std=c++17 -fPIC sailfish/tests/wlan-state.cpp sailfish/wlan-link.cpp \
-  $(pkg-config --cflags --libs Qt5Network Qt5DBus) -o build/test-wlan
+  $(pkg-config --cflags --libs Qt5Network Qt5DBus Qt5Test) -o build/test-wlan
 build/test-wlan
 ```

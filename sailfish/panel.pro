@@ -11,6 +11,7 @@ HEADERS = watch-panel.h radio-link.h iap-mux.h wlan-link.h direct-display.h firm
 RESOURCES = setup.qrc
 HEADERS += phone-display.h guest-lock.h cellular-report.h
 HEADERS += audio-link.h camera-controls.h location-report.h
+HEADERS += wifi-report.h
 SOURCES += audio-link.cpp
 
 target.path = /usr/bin
