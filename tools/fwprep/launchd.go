@@ -1267,6 +1267,17 @@ func jobCmd(args []string) (result error) {
 			packagesErr = errors.Join(packagesErr, fmt.Errorf("optional firmware jobs are still registered: %w", err))
 		}
 	}
+	// Not worth a boot: what it cannot restore stays as it was. What it did restore goes to
+	// the log, as the only trace of an owner lost.
+	if phoneRoot(*root) {
+		res, err := repairOwners(*root, []verifiedFileSpec{keychainOwnerSpec})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot restore the keychain's owner: %v\n", err)
+		}
+		if res.repaired > 0 {
+			fmt.Fprintf(os.Stderr, "fwprep: restored the owner of %d keychain files\n", res.repaired)
+		}
+	}
 	stageErr := stageSystemApps(*root)
 	launchdDB := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
 	jobErr := disableDaemonsBut(launchdDB, isWatch(*root), restored)

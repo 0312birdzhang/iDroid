@@ -29,7 +29,21 @@ type verifiedFileSpec struct {
 	uid          uint32
 	gid          uint32
 	repairDirOwn bool // also restore missing owner on dir itself
-	require0600  bool // require host mode == 0600 (matches PR #5225 Keychain guard)
+	require0600  bool // require host mode == 0600
+}
+
+// The keychain's database and its SQLite sidecars. Without an owner they are root's to the
+// guest: securityd's access(2) fails, SQLite opens the shared memory read-only and its timed
+// write locks keep failing with EBADF. `fwprep job` restores these before a phone's boot too.
+var keychainOwnerSpec = verifiedFileSpec{
+	dir:  "private/var/Keychains",
+	user: "_securityd", uid: 64, gid: 64,
+	require0600: true,
+	names: []string{
+		"keychain-2.db",
+		"keychain-2.db-wal",
+		"keychain-2.db-shm",
+	},
 }
 
 // Verified iOS/iPadOS daemon databases under /private/var whose missing user.idroid.owner
@@ -39,16 +53,7 @@ type verifiedFileSpec struct {
 // healthy root-owned files, explicit non-default owners, malformed xattrs, and guest mode
 // overrides are never overwritten.
 var verifiedOwnerSpecs = []verifiedFileSpec{
-	{
-		dir:  "private/var/Keychains",
-		user: "_securityd", uid: 64, gid: 64,
-		require0600: true,
-		names: []string{
-			"keychain-2.db",
-			"keychain-2.db-wal",
-			"keychain-2.db-shm",
-		},
-	},
+	keychainOwnerSpec,
 	{
 		dir:  "private/var/Keychains/Analytics",
 		user: "_securityd", uid: 64, gid: 64,
@@ -229,23 +234,14 @@ func createMissingOwner(fd int, uid, gid uint32) (ownerAction, error) {
 	return ownerRepaired, nil
 }
 
-// repairPermissions restores missing user.idroid.owner xattrs on verified Keychain and
-// trustd database files (without ever overwriting existing/conflicting ownership or guest
-// mode overrides) and ensures standard /private/var/tmp and /private/var/keybags directory modes.
-func repairPermissions(root string) (repairResult, error) {
-	st, err := os.Stat(root)
-	if err != nil {
-		return repairResult{}, fmt.Errorf("repair-perms: %w", err)
-	}
-	if !st.IsDir() {
-		return repairResult{}, fmt.Errorf("repair-perms: %s is not a directory", root)
-	}
-
+// repairOwners restores the missing user.idroid.owner xattrs of specs' files and directories,
+// and goes on past an entry that fails.
+func repairOwners(root string, specs []verifiedFileSpec) (repairResult, error) {
 	passwd := readPasswdOwners(root)
 	var res repairResult
 	var errs []error
 
-	for _, spec := range verifiedOwnerSpecs {
+	for _, spec := range specs {
 		dirFD, err := openDirNoFollow(root, spec.dir)
 		if err != nil {
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
@@ -309,6 +305,23 @@ func repairPermissions(root string) (repairResult, error) {
 		}
 		unix.Close(dirFD)
 	}
+	return res, errors.Join(errs...)
+}
+
+// repairPermissions restores missing user.idroid.owner xattrs on verified Keychain and
+// trustd database files (without ever overwriting existing/conflicting ownership or guest
+// mode overrides) and ensures standard /private/var/tmp and /private/var/keybags directory modes.
+func repairPermissions(root string) (repairResult, error) {
+	st, err := os.Stat(root)
+	if err != nil {
+		return repairResult{}, fmt.Errorf("repair-perms: %w", err)
+	}
+	if !st.IsDir() {
+		return repairResult{}, fmt.Errorf("repair-perms: %s is not a directory", root)
+	}
+
+	res, err := repairOwners(root, verifiedOwnerSpecs)
+	errs := []error{err}
 
 	// Standard /private/var directory modes expected by iOS services (matching data.go).
 	for _, dm := range []struct {

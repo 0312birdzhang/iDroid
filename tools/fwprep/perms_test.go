@@ -251,3 +251,64 @@ func TestRepairPermissionsReportsMalformedKeychainOwner(t *testing.T) {
 		t.Errorf("malformed keychain-2.db-shm owner xattr changed: n=%d err=%v, want n=4", n, err)
 	}
 }
+
+// `fwprep job` runs before every boot: a phone's keychain gets its owner back without anyone
+// asking, and nothing else does (Settings' Repair permissions has the rest, and the iPad).
+func TestJobRestoresPhoneKeychainOwner(t *testing.T) {
+	keychain := []string{"keychain-2.db", "keychain-2.db-wal", "keychain-2.db-shm"}
+	for _, tc := range []struct {
+		name, machine string
+		files         []string
+		restored      bool
+	}{
+		{"phone", "", keychain, true},
+		{"phone without the sidecars", "", keychain[:1], true},
+		{"iPad", "iPad14,1", keychain, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel, data string, mode os.FileMode) string {
+				t.Helper()
+				p := filepath.Join(root, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(data), mode); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			version := write("System/Library/CoreServices/SystemVersion.plist", "", 0o644)
+			if err := writePlist(version, map[string]any{"ProductName": "iPhone OS"}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.machine != "" {
+				write("System/Library/Caches/idroid/"+identityFile, "machine="+tc.machine+"\n", 0o644)
+			}
+			var files []string
+			for _, name := range tc.files {
+				files = append(files, write("private/var/Keychains/"+name, "unchanged", 0o600))
+			}
+			trust := write("private/var/protected/trustd/valid.sqlite3", "x", 0o600)
+			requireUserXattrSupport(t, filepath.Dir(files[0]))
+
+			for range 2 {
+				if err := jobCmd([]string{"-root", root}); err != nil {
+					t.Fatal(err)
+				}
+				for _, f := range files {
+					uid, gid, ok := readOwnerXattr(t, f)
+					if ok != tc.restored || ok && (uid != 64 || gid != 64) {
+						t.Errorf("%s owner = (%d:%d, ok=%v), want restored=%v", f, uid, gid, ok, tc.restored)
+					}
+					if b, err := os.ReadFile(f); err != nil || string(b) != "unchanged" {
+						t.Errorf("%s changed: %q, %v", f, b, err)
+					}
+				}
+				if _, _, ok := readOwnerXattr(t, trust); ok {
+					t.Error("trustd's file was given an owner before a boot")
+				}
+			}
+		})
+	}
+}
