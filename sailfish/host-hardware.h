@@ -22,9 +22,15 @@ public:
     void stop();
     void setSensorInterval(quint32 sensor, quint32 microseconds);
     void stopSensors();
+    void setCaptureActive(bool active) {
+        if (capturing == active) return;
+        capturing = active;
+        emit captureChanged(active);
+    }
     void sendRinger();
 
 signals:
+    void captureChanged(bool active);
     void sensorSample(quint32 sensor, float x, float y, float z);
     void displayAwake(bool awake);
     void ringerChanged(bool ringing);
@@ -44,6 +50,7 @@ private:
     void connectBattery();
 
     QString batteryPath;
+    bool capturing = false;
     bool onWrist = false;
     QString powerSupply;
     QString batteryState;

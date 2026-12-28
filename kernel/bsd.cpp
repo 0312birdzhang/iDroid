@@ -459,9 +459,7 @@ Sys open_bridge(int flags, const char* name, uint8_t stream, unsigned decoder = 
   return open_private_stream(address, flags, stream ? stream : -1, decoder);
 }
 
-Sys open_camera(int flags, uint8_t stream) {
-  if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
-    return Sys::fail(d::EACCES_);
+static Sys connect_camera(int flags, uint8_t stream) {
   sockaddr_un address{};
   address.sun_family = AF_UNIX;
   const char* socket_path = getenv("IDROID_CAMERA_SOCKET");
@@ -471,6 +469,12 @@ Sys open_camera(int flags, uint8_t stream) {
   if (path_length < 0 || path_length >= static_cast<int>(sizeof(address.sun_path)))
     return Sys::fail(d::ENAMETOOLONG_);
   return open_private_stream(address, flags, stream);
+}
+
+Sys open_camera(int flags, uint8_t stream) {
+  if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
+    return Sys::fail(d::EACCES_);
+  return connect_camera(flags, stream);
 }
 
 // locationd is the sole reader of the local GNSS feed. It distributes locations
@@ -491,7 +495,7 @@ Sys open_camera_zoom(int flags) {
   bool allowed = !strcmp(g_exe_path, "/usr/libexec/cameracaptured") ||
                  std::string_view(g_exe_path).ends_with("/Camera.app/Camera");
   if (!allowed || (flags & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EACCES_);
-  return open_bridge(flags, "camera.sock", 10);
+  return connect_camera(flags, 10);
 }
 
 // The screen iOS sends to an AirPlay receiver (guest/airplay): the video conference daemon

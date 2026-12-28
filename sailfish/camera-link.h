@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QSize>
+#include <QSet>
 
 #include <array>
 
@@ -35,12 +36,18 @@ private:
     bool startStream(const Lens& lens);
     void stopStream();
     void sendFrame();
+    void meter(const QByteArray& command);
+    void readZoom(QLocalSocket* peer);
 
     QLocalServer* server;
     QTimer* frameTimer;
     QLocalSocket* client = nullptr;
     std::array<Lens, 2> lenses;
     _GstElement* pipeline = nullptr;
+    _GstElement* source = nullptr;
+    QSet<QLocalSocket*> zoomPeers;
+    bool rear = false;
+    float maxZoom = 1;
     _GstElement* sink = nullptr;
     _GstBus* bus = nullptr;
     QElapsedTimer frameDeadline;

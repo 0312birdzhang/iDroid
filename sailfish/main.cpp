@@ -327,7 +327,7 @@ public:
                 sdl.start(QStringLiteral("/usr/libexec/harbour-guest-panel/sdl-panel"), QStringList{QString::number(port), panelSocket});
                 QTimer::singleShot(20000, this, [this] { if (!sdlReady) fallbackSdl(); });
             }
-            updateLocationActivity();
+            updateHostActivity();
         });
         connect(&socket, &QTcpSocket::disconnected, this, [this] {
             homeOverlay.setConnected(false);
@@ -343,14 +343,14 @@ public:
             powerHeld = false;
             contacts.fill(Contact());
             watchInput.reset();
-            updateLocationActivity();
+            updateHostActivity();
             requestUpdate();
         });
-        connect(this, &QWindow::activeChanged, this, &PanelWindow::updateLocationActivity);
+        connect(this, &QWindow::activeChanged, this, &PanelWindow::updateHostActivity);
         connect(&hardware, &HostHardware::displayAwake, this, [this](bool awake) {
-            if (!phone || displayAwake == awake) return;
+            if (watch || displayAwake == awake) return;
             displayAwake = awake;
-            updateLocationActivity();
+            updateHostActivity();
             if (lockEnabled) lockFocus.start();
             qInfo("Host display awake=%d", int(awake));
             if (!awake) releaseContacts();
@@ -559,7 +559,7 @@ protected:
 
     void exposeEvent(QExposeEvent*) override {
         if (lockEnabled && !useSdl) lockFocus.start();
-        updateLocationActivity();
+        updateHostActivity();
         draw();
     }
     void resizeEvent(QResizeEvent*) override {
@@ -805,12 +805,8 @@ private:
         }
         cameraSocket = socketPath;
         CameraLink* link = bridge.release();
-        link->setVisible(isVisible());
-        connect(&homeOverlay, &HomeOverlay::externalChanged, link, &CameraLink::setVisible);
-        qRegisterMetaType<QWindow::Visibility>("QWindow::Visibility");
-        connect(this, &QWindow::visibilityChanged, link, [link](QWindow::Visibility state) {
-            link->setVisible(state != QWindow::Hidden && state != QWindow::Minimized);
-        });
+        link->setVisible(false);
+        connect(&hardware, &HostHardware::captureChanged, link, &CameraLink::setVisible);
         connect(&cameraThread, &QThread::finished, link, &QObject::deleteLater);
         link->moveToThread(&cameraThread);
         cameraThread.start();
@@ -836,14 +832,15 @@ private:
             return;
         }
         locationSocket = socketPath;
-        updateLocationActivity();
+        updateHostActivity();
     }
 
-    void updateLocationActivity() {
+    void updateHostActivity() {
         audio.foreground(displayAwake && (useSdl ? sdlActive : isActive() && isExposed()));
-        if (location.state() != QProcess::Running) return;
         const bool active = displayAwake && panelOn && (useSdl ? sdlActive : isActive() && isExposed())
             && socket.state() == QAbstractSocket::ConnectedState;
+        hardware.setCaptureActive(active);
+        if (location.state() != QProcess::Running) return;
         if (active != locationActive) {
             locationActive = active;
             location.write(active ? "1" : "0", 1);
@@ -925,7 +922,7 @@ private:
             const bool background = !watch && QSettings().value("audio/background", false).toBool();
             if (background) connect(&audio, &AudioLink::playingChanged, &homeOverlay, &HomeOverlay::setPlaying, Qt::UniqueConnection);
             audio.start(speakerPath, background);
-            updateLocationActivity();
+            updateHostActivity();
             hardware.start(batteryPath, watch, phone && QSettings().value("hardware/cellular", false).toBool());
             requestUpdate();
         };
@@ -973,7 +970,7 @@ private:
                     powerKnown = true;
                     reconcileLock(true);
                     if (!panelOn) releaseContacts();
-                    updateLocationActivity();
+                    updateHostActivity();
                     requestUpdate();
                     continue;
                 }
@@ -1108,7 +1105,7 @@ private:
         sdlActive = active;
         if (lockEnabled) lockFocus.start();
         homeOverlay.setExternalActive(active);
-        updateLocationActivity();
+        updateHostActivity();
     }
 
     void readSdl() {

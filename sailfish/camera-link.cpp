@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "camera-link.h"
+#include "camera-controls.h"
 
 #include <QDebug>
 #include <QLocalServer>
@@ -20,7 +21,7 @@ namespace {
 
 constexpr char rearRequest = 5;
 constexpr char frontRequest = 7;
-constexpr char shutterRequest = 1;
+constexpr char zoomRequest = 10;
 constexpr int previewWidth = 1280;
 constexpr int previewHeight = 720;
 constexpr int frameHeaderSize = 9;
@@ -132,11 +133,12 @@ void CameraLink::acceptConnections() {
         peer->setReadBufferSize(16);
         connect(peer, &QLocalSocket::readyRead, this, [this, peer] { readRequest(peer); });
         connect(peer, &QLocalSocket::disconnected, this, [this, peer] {
+            zoomPeers.remove(peer);
             if (peer == client) stopStream();
             peer->deleteLater();
         });
         QTimer::singleShot(4000, peer, [this, peer] {
-            if (peer != client) peer->abort();
+            if (peer != client && !zoomPeers.contains(peer)) peer->abort();
         });
         readRequest(peer);
     }
@@ -144,28 +146,93 @@ void CameraLink::acceptConnections() {
 
 void CameraLink::readRequest(QLocalSocket* peer) {
     if (!peer->bytesAvailable()) return;
+    if (!visible) { peer->abort(); return; }
+    if (zoomPeers.contains(peer)) return readZoom(peer);
     if (peer != client) {
         char mode = 0;
-        if (!peer->getChar(&mode) || !visible || (mode != rearRequest && mode != frontRequest)
-            || lenses[mode == frontRequest].index < 0) {
+        if (!peer->getChar(&mode)) return;
+        if (mode == zoomRequest) {
+            if (!client || !rear || !streamSize.isValid() || zoomPeers.size() >= 4) {
+                peer->abort();
+                return;
+            }
+            zoomPeers.insert(peer);
+            peer->write(CameraControls::encodeZoom(maxZoom));
+            return readZoom(peer);
+        }
+        if ((mode != rearRequest && mode != frontRequest) || lenses[mode == frontRequest].index < 0) {
             peer->abort();
             return;
         }
         stopStream();
         client = peer;
+        rear = mode == rearRequest;
         if (!startStream(lenses[mode == frontRequest])) {
             stopStream();
             return;
         }
     }
-    char command = 0;
-    while (peer->getChar(&command)) {
-        if (command != shutterRequest) {
+    for (;;) {
+        const QByteArray command = CameraControls::next(*peer);
+        if (command.isEmpty()) return;
+        const uchar op = command[0];
+        if (op == 1 || op == 3 || op == 4) {
+            // Preview-only fallback has no synchronized still flash.
+            pendingPhotos = qMin(pendingPhotos + 1, 4);
+        } else if (op == 5) {
+            // Scene metadata is optional and unavailable on this backend.
+            continue;
+        } else if (op == 6) {
+            // Limit delivery without renegotiating the running camera's caps.
+            frameTimer->setInterval(1000 / qBound(1, int(uchar(command[2])), 30));
+        } else if (op == 2 || op >= 128) {
+            meter(command);
+        } else if (op >= 64) {
+            auto* type = G_OBJECT_GET_CLASS(source);
+            if (g_object_class_find_property(type, "min-ev-compensation") &&
+                g_object_class_find_property(type, "max-ev-compensation") &&
+                g_object_class_find_property(type, "ev-compensation")) {
+                float low = 0, high = 0;
+                g_object_get(source, "min-ev-compensation", &low, "max-ev-compensation", &high, nullptr);
+                if (high > low) g_object_set(source, "ev-compensation", qBound(low, (op - 96) / 6.f, high), nullptr);
+            }
+        } else {
             stopStream();
             return;
         }
-        pendingPhotos = qMin(pendingPhotos + 1, 4);
     }
+}
+
+void CameraLink::readZoom(QLocalSocket* peer) {
+    for (;;) {
+        const auto command = CameraControls::next(*peer, true);
+        if (command.isEmpty()) return;
+        if (command[0] != 1) { peer->abort(); return; }
+        const float zoom = CameraControls::decodeZoom(command);
+        if (maxZoom > 1 && qIsFinite(zoom) && zoom > 0)
+            g_object_set(source, "zoom", qBound(1.f, zoom, maxZoom), nullptr);
+    }
+}
+
+void CameraLink::meter(const QByteArray& command) {
+    if (!streamSize.isValid()) return;
+    const QRect region = CameraControls::region(streamSize, rotation, command);
+    if (command.size() == 5 && region.isEmpty()) return;
+    const QSize raw = rotation % 180 ? streamSize.transposed() : streamSize;
+    // gst-droid droidcamsrc's regions-of-interest upstream event. Priority 0 resets both areas.
+    GValue list = G_VALUE_INIT, entry = G_VALUE_INIT;
+    g_value_init(&list, GST_TYPE_LIST);
+    g_value_init(&entry, GST_TYPE_STRUCTURE);
+    g_value_take_boxed(&entry, gst_structure_new("region",
+        "region-x", G_TYPE_UINT, guint(region.x()), "region-y", G_TYPE_UINT, guint(region.y()),
+        "region-w", G_TYPE_UINT, guint(region.width()), "region-h", G_TYPE_UINT, guint(region.height()),
+        "region-priority", G_TYPE_UINT, region.isEmpty() ? 0u : 1000u, nullptr));
+    gst_value_list_append_value(&list, &entry);
+    g_value_unset(&entry);
+    auto* roi = gst_structure_new("regions-of-interest", "frame-width", G_TYPE_UINT, guint(raw.width()),
+                                  "frame-height", G_TYPE_UINT, guint(raw.height()), nullptr);
+    gst_structure_take_value(roi, "regions", &list);
+    gst_element_send_event(source, gst_event_new_custom(GST_EVENT_CUSTOM_UPSTREAM, roi));
 }
 
 bool CameraLink::startStream(const Lens& lens) {
@@ -182,7 +249,9 @@ bool CameraLink::startStream(const Lens& lens) {
     if (!pipeline) return false;
     sink = gst_bin_get_by_name(GST_BIN(pipeline), "video");
     bus = gst_element_get_bus(pipeline);
-    if (!sink || !bus) return false;
+    source = gst_bin_get_by_name(GST_BIN(pipeline), "source");
+    if (!sink || !bus || !source) return false;
+    frameTimer->setInterval(16);
     GstCaps* caps = gst_caps_from_string(
         "video/x-raw,format=NV21,width=1280,height=720;"
         "video/x-raw,format=NV21,width=(int)[2,1920],height=(int)[2,1080]");
@@ -201,6 +270,15 @@ bool CameraLink::startStream(const Lens& lens) {
 
 void CameraLink::stopStream() {
     frameTimer->stop();
+    while (!zoomPeers.isEmpty()) {
+        auto* zoom = *zoomPeers.begin();
+        zoomPeers.remove(zoom);
+        zoom->abort();
+    }
+    maxZoom = 1;
+    rear = false;
+    if (source) gst_object_unref(source);
+    source = nullptr;
     QLocalSocket* peer = client;
     client = nullptr;
     if (peer) {
@@ -284,6 +362,12 @@ void CameraLink::sendFrame() {
     gst_video_frame_unmap(&frame);
     if (!streamSize.isValid()) {
         streamSize = size;
+        if (rear && g_object_class_find_property(G_OBJECT_GET_CLASS(source), "max-zoom") &&
+            g_object_class_find_property(G_OBJECT_GET_CLASS(source), "zoom")) {
+            float limit = 1;
+            g_object_get(source, "max-zoom", &limit, nullptr);
+            if (qIsFinite(limit) && limit > 1) maxZoom = limit;
+        }
         uchar dimensions[16];
         qToLittleEndian<quint32>(size.width(), dimensions);
         qToLittleEndian<quint32>(size.height(), dimensions + 4);
