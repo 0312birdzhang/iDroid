@@ -1,5 +1,9 @@
 # iFish for Sailfish OS
 
+See [0.13 port status](PORT-0.13.md) for implementation and device checks. The setup page keeps Start and Import above the options. The phone can use the original iPhone 14 layout, automatic sizing or a fixed logical width, at 2× or 3×. Automatic refresh follows the host screen. You can cap it at 60 or 30 Hz. Mobile signal display, guest lock screen and background playback are opt-in. The lock screen leaves authentication to Sailfish.
+
+iOS and iPadOS use the bundled speaker driver and PulseAudio. Enabling background playback also exposes transport controls through MPRIS. Camera focus regions, exposure and rear zoom depend on droidcamsrc capabilities. Flash requests still use a preview frame.
+
 While iOS or iPadOS is in front, drag the floating button to move it, hold it for Home, or tap it for quick actions. The panel remembers the position. Tap outside to dismiss. The notification-layer window and restricted input region follow the design in [RooTheater-SailfishOS commit 1e1afa7](https://github.com/0312birdzhang/RooTheater-SailfishOS/commit/1e1afa71128b880aa3658ff5a0cd593f2fd0ca1c).
 
 - Back and Switcher send the same swipes as the Android panel. Tap Controls to swipe down from the top right for Control Center. Hold it to swipe down from the top left for Notification Center. Both gestures work without the guest installer service. AssistiveTouch, Wi-Fi and Location use that service to enable AssistiveTouch or open guest settings.
@@ -25,7 +29,7 @@ The guest uses a virtual USB Ethernet interface over Sailfish's active network. 
 
 On devices with `droidcamsrc`, the panel exposes the available rear and front cameras through iDroid's camera provider. It starts the Sailfish camera when iOS opens a lens. The iOS capture graph uses nominal optical properties. Still captures use a frame from the preview stream.
 
-While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
+While the panel is active the unified daemon requests balanced or high accuracy fixes from Qt Positioning over the IDLC link. Guest apps use Core Location permissions. Set `IDROID_GPS_NMEA=1` to select the legacy external GNSS receiver. The ambient light sensor supplies illuminance where available.
 
 The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid v0.13.0 APK at `4303b0f1`. Sailfish requires ARM64 LSE atomics and Linux 4.9 or newer. CPUs advertising PACA also need working PAC key controls. Linux 4.9 through 4.18 is experimental. See [upstream requirements](../README.md#requirements) for Android. Devices with an Android adaptation use its Android Vulkan libraries. The same RPM includes a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
