@@ -5,6 +5,7 @@
 #include <QAccelerometer>
 #include <QByteArray>
 #include <QGyroscope>
+#include <QLightSensor>
 #include <QLocalSocket>
 #include <QMagnetometer>
 #include <QObject>
@@ -25,9 +26,11 @@ public:
     void setCaptureActive(bool active) {
         if (capturing == active) return;
         capturing = active;
+        for (quint32 i = 1; i < periods.size(); ++i) applySensor(i);
         emit captureChanged(active);
     }
     void sendRinger();
+    void sendLocation(const QByteArray& report);
 
 signals:
     void captureChanged(bool active);
@@ -43,6 +46,7 @@ private slots:
     void refreshProfile();
 
 private:
+    void applySensor(quint32 sensor);
     void refreshBattery();
     void sendBattery();
     void refreshCellular();
@@ -70,5 +74,6 @@ private:
     QGyroscope gyroscope;
     QMagnetometer magnetometer;
     QOrientationSensor orientation;
-    std::array<quint32, 6> periods{};
+    QLightSensor light;
+    std::array<quint32, 7> periods{};
 };

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QLocalServer>
+#include "location-report.h"
 
 class QGeoPositionInfo;
 class QGeoPositionInfoSource;
@@ -16,7 +17,7 @@ public:
 
     bool listen(const QString& path);
     void close();
-    void setActive(bool value);
+    void setDemand(int level);
 
 private:
     void acceptConnections();
@@ -29,6 +30,8 @@ private:
     QGeoSatelliteInfoSource* satellites = nullptr;
     int satellitesInUse = 0;
     qint64 lastTimestamp = 0;
-    bool active = false;
+    LocationReport::Filter filter;
+    bool unified = false;
+    int demand = 0;
     bool receiving = false;
 };

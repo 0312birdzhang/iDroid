@@ -333,6 +333,7 @@ public:
             homeOverlay.setConnected(false);
             ++swipeGeneration;
             hardware.stopSensors();
+            locationDemand = 0;
             frame = QImage();
             incoming = QImage();
             headerBytes = pixelBytes = 0;
@@ -520,7 +521,7 @@ public:
             runtimeDirectory.reset(new QTemporaryDir(QDir(runtime).filePath(QStringLiteral("idroid-XXXXXX"))));
         if (!watch) {
             prepareCamera();
-            prepareLocation();
+            prepareLocation(daemonError.isEmpty() && jobError.isEmpty() && qgetenv("IDROID_GPS_NMEA") != "1");
         }
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
@@ -813,9 +814,9 @@ private:
         qInfo("iOS camera: prepared %d lens(es)", lenses.size());
     }
 
-    void prepareLocation() {
-        if (!runtimeDirectory || !runtimeDirectory->isValid() || !QFileInfo(locationProvider).isReadable()) return;
-        const QString socketPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("gps.sock"));
+    void prepareLocation(bool unified) {
+        if (!runtimeDirectory || !runtimeDirectory->isValid() || (!unified && !QFileInfo(locationProvider).isReadable())) return;
+        const QString socketPath = unified ? QStringLiteral("--idlc") : QDir(runtimeDirectory->path()).filePath(QStringLiteral("gps.sock"));
         // GeoClue can block startUpdates for an entire D-Bus timeout on wake.
         // Keep the GPS socket and positioning plugin in their own event loop.
         location.setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -823,6 +824,16 @@ private:
         if (!location.waitForReadyRead(3000) || location.readLine() != "ready\n") {
             qWarning("iOS GPS service unavailable");
             stopProcess(location, 500);
+            return;
+        }
+        if (unified) {
+            connect(&location, &QProcess::readyReadStandardOutput, this, [this] {
+                while (location.bytesAvailable() >= 48) {
+                    const auto report = location.read(48);
+                    if (locationLevel) hardware.sendLocation(report);
+                }
+            });
+            updateHostActivity();
             return;
         }
         const QString error = runFwprep({QStringLiteral("location"), root, locationProvider});
@@ -841,9 +852,10 @@ private:
             && socket.state() == QAbstractSocket::ConnectedState;
         hardware.setCaptureActive(active);
         if (location.state() != QProcess::Running) return;
-        if (active != locationActive) {
-            locationActive = active;
-            location.write(active ? "1" : "0", 1);
+        const int level = LocationReport::demand(active, locationSocket.isEmpty() ? locationDemand : 2u);
+        if (level != locationLevel) {
+            locationLevel = level;
+            location.write(QByteArray(1, char('0' + level)));
         }
     }
 
@@ -975,7 +987,10 @@ private:
                     continue;
                 }
                 if (kind == sensorRateMagic) {
-                    hardware.setSensorInterval(width, height);
+                    if (width == 8) {
+                        locationDemand = height;
+                        updateHostActivity();
+                    } else hardware.setSensorInterval(width, height);
                     continue;
                 }
                 if ((kind != frameMagic && kind != bgraFrameMagic) || !width || !height || width > maxPanelSize || height > maxPanelSize) {
@@ -1305,7 +1320,8 @@ private:
     HostHardware hardware;
     AudioLink audio;
     QProcess location;
-    bool locationActive = false;
+    quint32 locationDemand = 0;
+    int locationLevel = 0;
     RadioLink radio;
     WlanLink wlan;
     bool useSdl = false, sdlReady = false, sdlActive = false, sdlFocused = false;
@@ -1377,7 +1393,7 @@ int main(int argc, char* argv[]) {
             char states[64];
             const auto count = read(fd, states, sizeof(states));
             if (count <= 0) QCoreApplication::quit();
-            else link.setActive(states[count - 1] == '1');
+            else link.setDemand(qBound(0, states[count - 1] - '0', 2));
         });
         puts("ready");
         fflush(stdout);

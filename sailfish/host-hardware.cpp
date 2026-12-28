@@ -114,6 +114,13 @@ HostHardware::HostHardware(QObject* parent) : QObject(parent) {
         const auto* r = magnetometer.reading();
         if (r) emit sensorSample(3, r->x() * 1e6, r->y() * 1e6, r->z() * 1e6);
     });
+    connect(&light, &QSensor::readingChanged, this, [this] {
+        const auto* r = light.reading();
+        if (!r || !qIsFinite(r->lux())) return;
+        // D65 white point when the device provides illuminance alone, as in AmbientLight.java.
+        const float lux = qMax(0.f, float(r->lux()));
+        emit sensorSample(6, 0.95047f * lux, lux, 1.08883f * lux);
+    });
     connect(&orientation, &QSensor::readingChanged, this, [this] {
         const auto* r = orientation.reading();
         if (!r) return;
@@ -321,18 +328,29 @@ void HostHardware::refreshProfile() {
     });
 }
 
+void HostHardware::sendLocation(const QByteArray& report) {
+    if (capturing && report.size() == 48 && report.startsWith("IDLC") &&
+        batterySocket.state() == QLocalSocket::ConnectedState && batterySocket.bytesToWrite() < 4096)
+        batterySocket.write(report);
+}
+
 void HostHardware::sendRinger() {
     if (ringer >= 0) emit ringerChanged(ringer != 0);
 }
 
 void HostHardware::setSensorInterval(quint32 sensor, quint32 microseconds) {
-    const std::array<QSensor*, 6> inputs = {{nullptr, &accelerometer, &gyroscope, &magnetometer, nullptr, &orientation}};
-    if (sensor >= inputs.size() || !inputs[sensor] || periods[sensor] == microseconds) return;
+    if (sensor >= periods.size() || periods[sensor] == microseconds) return;
     periods[sensor] = microseconds;
+    applySensor(sensor);
+}
+
+void HostHardware::applySensor(quint32 sensor) {
+    const std::array<QSensor*, 7> inputs = {{nullptr, &accelerometer, &gyroscope, &magnetometer, nullptr, &orientation, &light}};
+    if (!inputs[sensor]) return;
     QSensor& input = *inputs[sensor];
     input.stop();
-    if (!microseconds) return;
-    if (sensor != 5) input.setDataRate(qBound(1u, 1000000u / microseconds, 200u));
+    if (!capturing || !periods[sensor]) return;
+    if (sensor != 5) input.setDataRate(qBound(1u, 1000000u / periods[sensor], sensor == 6 ? 20u : 200u));
     if (!input.start()) qWarning("iOS sensor %u is unavailable on this Sailfish device", sensor);
 }
 

@@ -11,6 +11,7 @@
 
 #include <sys/socket.h>
 #include <unistd.h>
+#include <time.h>
 
 namespace {
 
@@ -40,12 +41,14 @@ LocationLink::~LocationLink() {
 }
 
 bool LocationLink::listen(const QString& path) {
+    unified = path == "--idlc";
     if (!receiver) {
         receiver = QGeoPositionInfoSource::createDefaultSource(this);
         if (!receiver) return false;
         receiver->setPreferredPositioningMethods(QGeoPositionInfoSource::SatellitePositioningMethods);
         receiver->setUpdateInterval(qMax(1000, receiver->minimumUpdateInterval()));
         connect(receiver, &QGeoPositionInfoSource::positionUpdated, this, &LocationLink::sendPosition);
+        if (unified) return true;
         satellites = QGeoSatelliteInfoSource::createDefaultSource(this);
         if (satellites) {
             connect(satellites, &QGeoSatelliteInfoSource::satellitesInUseUpdated, this,
@@ -56,6 +59,7 @@ bool LocationLink::listen(const QString& path) {
 }
 
 void LocationLink::close() {
+    demand = 0;
     server.close();
     QLocalSocket* old = client;
     client = nullptr;
@@ -63,8 +67,15 @@ void LocationLink::close() {
     updateReceiver();
 }
 
-void LocationLink::setActive(bool value) {
-    active = value;
+void LocationLink::setDemand(int level) {
+    if (level == demand) return;
+    demand = level;
+    if (unified && demand) {
+        const auto methods = receiver->supportedPositioningMethods();
+        const auto preferred = demand == 1 ? QGeoPositionInfoSource::NonSatellitePositioningMethods
+                                           : QGeoPositionInfoSource::SatellitePositioningMethods;
+        receiver->setPreferredPositioningMethods(methods & preferred ? preferred : QGeoPositionInfoSource::AllPositioningMethods);
+    }
     updateReceiver();
 }
 
@@ -94,7 +105,7 @@ void LocationLink::acceptConnections() {
 
 void LocationLink::updateReceiver() {
     if (!receiver) return;
-    const bool wanted = active && client;
+    const bool wanted = demand && (unified || client);
     if (receiving == wanted) return;
     receiving = wanted;
     if (wanted) {
@@ -105,11 +116,29 @@ void LocationLink::updateReceiver() {
         if (satellites) satellites->stopUpdates();
         satellitesInUse = 0;
         lastTimestamp = 0;
+        filter = LocationReport::Filter{};
     }
 }
 
 void LocationLink::sendPosition(const QGeoPositionInfo& position) {
-    if (!receiving || !client || client->bytesToWrite() || !position.isValid()) return;
+    if (!receiving || !position.isValid()) return;
+    if (unified) {
+        timespec now{};
+        if (clock_gettime(CLOCK_BOOTTIME, &now)) return;
+        const auto point = position.coordinate();
+        const LocationReport::Fix fix{point.latitude(), point.longitude(), float(point.altitude()),
+            float(position.attribute(QGeoPositionInfo::HorizontalAccuracy)),
+            float(position.attribute(QGeoPositionInfo::VerticalAccuracy)),
+            float(position.attribute(QGeoPositionInfo::GroundSpeed)),
+            float(position.attribute(QGeoPositionInfo::Direction)), position.timestamp().toMSecsSinceEpoch()};
+        const auto record = filter.encode(fix, QDateTime::currentMSecsSinceEpoch(),
+            qint64(now.tv_sec) * 1000000000 + now.tv_nsec);
+        // One atomic pipe write. The parent checks foreground status again before forwarding.
+        if (!record.isEmpty() && write(STDOUT_FILENO, record.constData(), record.size()) != record.size())
+            setDemand(0);
+        return;
+    }
+    if (!client || client->bytesToWrite()) return;
     const auto utc = position.timestamp().toUTC();
     const auto timestamp = utc.toMSecsSinceEpoch();
     const auto age = timestamp - QDateTime::currentMSecsSinceEpoch();
