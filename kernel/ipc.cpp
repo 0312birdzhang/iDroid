@@ -1984,11 +1984,24 @@ CopyoutMeta prepare_copyout_msg(Msg* m, uint32_t dest_id, uint64_t options) {
   m->reply.port = 0;
   m->reply.gen = 0;
   note_inserted_right(meta, reply_port, reply_right, meta.reply_name);
-  const uint32_t voucher_port = m->voucher_port;
+  uint32_t voucher_port = m->voucher_port;
   m->voucher_port = 0;
   if (voucher_port) {
     if (options & 0x800u /*MACH_RCV_VOUCHER*/) {
-      meta.voucher_name = insert_live(voucher_port, R_SEND);
+      const uint32_t sent = static_cast<uint32_t>(g->ports[voucher_port].kobj_data);
+      const uint32_t persona = trap::received_persona(sent);
+      if (persona != sent) {  // not one this task may take on: its own, in a voucher of its own
+        drop_send(voucher_port);
+        // With no port left it gets no voucher, and so stays in its own persona too.
+        voucher_port = try_alloc_port(Kind::kKobj);
+        if (voucher_port) {
+          Port& v = g->ports[voucher_port];
+          v.kobj = mig::Kobj::kVoucher;
+          v.kobj_data = persona;
+          v.srights = 1;
+        }
+      }
+      if (voucher_port) meta.voucher_name = insert_live(voucher_port, R_SEND);
       note_inserted_right(meta, voucher_port, R_SEND, meta.voucher_name);
     } else {
       drop_send(voucher_port);
