@@ -33,3 +33,7 @@ WSL 已通过 sailfish/tests/phone-display.cpp。JP2601 的 1032×2272 屏幕在
 ### 2.1 刷新率
 
 启动时读取 QScreen 刷新率，提供自动、60 Hz 上限和 30 Hz 上限。旧 display/fast 与 IDROID_60HZ 继续生效。自动模式可跟随 90 或 120 Hz 的宿主报告，无法确认时回落 60 Hz。此设置改变来宾时序，不切换物理屏幕模式。共享池继续按 Vulkan 能力协商，当前设备未观察到启用。
+
+### 3.1 手机信号
+
+新增默认关闭的手机信号开关。启用后利用已有电池轮询周期异步读取 oFono 网络注册状态，最多合并两路，按 kernel/cellular.h 生成 IDCL 记录。断线重传，关闭时发送空记录清除上次覆盖。只同步显示字段，不提供蜂窝通话能力。WSL 的 cellular-report 测试覆盖双卡、漫游、无服务、清除与 UTF-8 截断。设备有两个 ril 接口，本次检查均未公布 NetworkRegistration，仍需有网络注册的 SIM 卡验证。

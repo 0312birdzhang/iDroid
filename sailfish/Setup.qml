@@ -12,6 +12,7 @@ ApplicationWindow {
     property int widthIndex: widthDefault
     property int islandIndex: islandDefault
     property bool immersive: immersiveDefault
+    property bool mobileSignal: mobileDefault
     property bool sdlDisplay: sdlDefault
     property bool carPlayEnabled: carPlayDefault
     visible: true
@@ -148,6 +149,16 @@ ApplicationWindow {
                         checked: window.sdlDisplay
                         automaticCheck: false
                         onClicked: window.sdlDisplay = !window.sdlDisplay
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        text: mobileTitle
+                        description: mobileHint
+                        checked: window.mobileSignal
+                        automaticCheck: false
+                        onClicked: window.mobileSignal = !window.mobileSignal
                     }
 
                     ProgressBar {

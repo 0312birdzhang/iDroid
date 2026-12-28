@@ -872,7 +872,7 @@ private:
         guest.setStandardOutputFile(log);
         auto boot = [this, arguments, batteryPath] {
             guest.start(kernel, arguments, QIODevice::ReadOnly);
-            hardware.start(batteryPath, watch);
+            hardware.start(batteryPath, watch, phone && QSettings().value("hardware/cellular", false).toBool());
             requestUpdate();
         };
         if (environment.value("IDROID_WIFI") == "1") wlan.start(firmware, boot);
@@ -1359,6 +1359,7 @@ int main(int argc, char* argv[]) {
             settings.setValue("display/points", interfaceWidths.value(setupView.rootObject()->property("widthIndex").toInt(), -1));
             settings.setValue("display/island", islandModes.value(setupView.rootObject()->property("islandIndex").toInt(), "off"));
             settings.setValue("display/immersive", setupView.rootObject()->property("immersive"));
+            settings.setValue("hardware/cellular", setupView.rootObject()->property("mobileSignal"));
         }
         window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
@@ -1396,6 +1397,10 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("widthDefault", qMax(0, interfaceWidths.indexOf(QSettings().value("display/points", -1).toInt())));
     context->setContextProperty("islandDefault", qMax(0, islandModes.indexOf(QSettings().value("display/island", "off").toString())));
     context->setContextProperty("immersiveDefault", QSettings().value("display/immersive", false).toBool());
+    context->setContextProperty("mobileDefault", QSettings().value("hardware/cellular", false).toBool());
+    context->setContextProperty("mobileTitle", localized("Mobile signal", "手机信号"));
+    context->setContextProperty("mobileHint", localized("Show Sailfish carrier, network type and signal strength in iOS. Display only.",
+        "在 iOS 中显示 Sailfish 的运营商、网络类型和信号强度。仅用于显示。"));
     context->setContextProperty("widthTitle", localized("Interface size", "界面尺寸"));
     context->setContextProperty("automaticLabel", localized("Automatic", "自动"));
     context->setContextProperty("immersiveTitle", localized("Immersive", "沉浸模式"));

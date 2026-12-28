@@ -18,7 +18,7 @@ class HostHardware : public QObject {
 
 public:
     explicit HostHardware(QObject* parent = nullptr);
-    void start(const QString& socketPath, bool watch);
+    void start(const QString& socketPath, bool watch, bool cellular = false);
     void stop();
     void setSensorInterval(quint32 sensor, quint32 microseconds);
     void stopSensors();
@@ -39,6 +39,8 @@ private slots:
 private:
     void refreshBattery();
     void sendBattery();
+    void refreshCellular();
+    void publishCellular(const QByteArray& report);
     void connectBattery();
 
     QString batteryPath;
@@ -49,6 +51,9 @@ private:
     bool displayKnown = false;
     int batteryLevel = -1;
     QByteArray batteryReport;
+    QByteArray cellularReport;
+    bool cellularEnabled = false;
+    quint64 cellularRequest = 0;
     QLocalSocket batterySocket;
     QTimer batteryPoll;
     QTimer batteryRetry;

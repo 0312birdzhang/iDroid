@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "host-hardware.h"
+#include "cellular-report.h"
 
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
@@ -17,6 +19,7 @@
 #include <array>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <limits>
 
 namespace {
@@ -71,6 +74,7 @@ HostHardware::HostHardware(QObject* parent) : QObject(parent) {
     batteryPoll.setInterval(10000);
     batteryRetry.setInterval(150);
     connect(&batteryPoll, &QTimer::timeout, this, &HostHardware::refreshBattery);
+    connect(&batteryPoll, &QTimer::timeout, this, &HostHardware::refreshCellular);
     connect(&batteryRetry, &QTimer::timeout, this, &HostHardware::connectBattery);
     connect(&batterySocket, &QLocalSocket::connected, this, [this] {
         ucred peer{};
@@ -82,6 +86,7 @@ HostHardware::HostHardware(QObject* parent) : QObject(parent) {
         }
         batteryRetry.stop();
         sendBattery();
+        if (!cellularReport.isEmpty()) batterySocket.write(cellularReport);
     });
     connect(&batterySocket, &QLocalSocket::disconnected, this, [this] {
         if (!batteryPath.isEmpty()) batteryRetry.start();
@@ -124,8 +129,10 @@ HostHardware::HostHardware(QObject* parent) : QObject(parent) {
     });
 }
 
-void HostHardware::start(const QString& socketPath, bool watch) {
+void HostHardware::start(const QString& socketPath, bool watch, bool cellular) {
     onWrist = watch;
+    cellularEnabled = cellular && !watch;
+    cellularReport = watch ? QByteArray() : CellularReport::empty();
     batteryPath = socketPath;
     powerSupply = systemBattery();
     if (!batteryPath.isEmpty()) {
@@ -141,6 +148,7 @@ void HostHardware::start(const QString& socketPath, bool watch) {
         request(bus, call("get_battery_state"), this, [this](const QVariant& value) { setBatteryState(value.toString()); });
         request(bus, call("get_charger_state"), this, [this](const QVariant& value) { setChargerState(value.toString()); });
         refreshBattery();
+        refreshCellular();
         batteryPoll.start();
         batteryRetry.start();
         connectBattery();
@@ -155,6 +163,9 @@ void HostHardware::setDisplayState(const QString& state) {
 }
 
 void HostHardware::stop() {
+    ++cellularRequest;
+    cellularEnabled = false;
+    cellularReport.clear();
     batteryPath.clear();
     batteryPoll.stop();
     batteryRetry.stop();
@@ -224,6 +235,59 @@ void HostHardware::refreshBattery() {
 void HostHardware::sendBattery() {
     if (batterySocket.state() == QLocalSocket::ConnectedState && !batteryReport.isEmpty())
         batterySocket.write(batteryReport);
+}
+
+void HostHardware::publishCellular(const QByteArray& report) {
+    if (cellularReport == report) return;
+    cellularReport = report;
+    if (batterySocket.state() == QLocalSocket::ConnectedState) batterySocket.write(report);
+}
+
+void HostHardware::refreshCellular() {
+    if (!cellularEnabled) return;
+    const auto generation = ++cellularRequest;
+    const auto bus = QDBusConnection::systemBus();
+    const auto call = QDBusMessage::createMethodCall("org.ofono", "/", "org.ofono.Manager", "GetModems");
+    auto* query = new QDBusPendingCallWatcher(bus.asyncCall(call, 2000), this);
+    connect(query, &QDBusPendingCallWatcher::finished, this, [this, bus, generation, query] {
+        query->deleteLater();
+        if (generation != cellularRequest) return;
+        const auto reply = query->reply();
+        QStringList paths;
+        if (reply.signature() == "a(oa{sv})") {
+            const auto a = reply.arguments().first().value<QDBusArgument>();
+            a.beginArray();
+            while (!a.atEnd()) {
+                QDBusObjectPath path;
+                QVariantMap props;
+                a.beginStructure();
+                a >> path >> props;
+                a.endStructure();
+                if (props.value("Online").toBool() && props.value("Interfaces").toStringList()
+                        .contains("org.ofono.NetworkRegistration")) paths << path.path();
+            }
+            a.endArray();
+        }
+        if (paths.isEmpty()) { publishCellular(CellularReport::empty()); return; }
+        paths.sort();
+        // Publish a single snapshot even if the second modem replies first.
+        struct Snapshot { QByteArray data = CellularReport::empty(); int remaining = 0; };
+        auto snapshot = std::make_shared<Snapshot>();
+        const int count = snapshot->remaining = qMin(2, paths.size());
+        for (int slot = 0; slot < count; ++slot) {
+            const auto get = QDBusMessage::createMethodCall("org.ofono", paths.at(slot),
+                "org.ofono.NetworkRegistration", "GetProperties");
+            auto* req = new QDBusPendingCallWatcher(bus.asyncCall(get, 2000), this);
+            connect(req, &QDBusPendingCallWatcher::finished, this, [this, generation, snapshot, slot, req] {
+                req->deleteLater();
+                if (generation != cellularRequest) return;
+                const auto r = req->reply();
+                if (r.signature() == "a{sv}")
+                    CellularReport::set(snapshot->data, slot, qdbus_cast<QVariantMap>(r.arguments().first()));
+                if (--snapshot->remaining == 0) publishCellular(snapshot->data);
+            });
+        }
+    });
 }
 
 void HostHardware::connectBattery() {
