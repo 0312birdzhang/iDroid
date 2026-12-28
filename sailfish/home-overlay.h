@@ -26,6 +26,8 @@ public:
     Q_INVOKABLE void refreshOutputs();
     Q_INVOKABLE void preferOutput(const QString& name);
     Q_INVOKABLE bool relaunch(bool restart);
+    Q_INVOKABLE bool startWatch();
+    void setWatchAvailable(bool available);
     void setConnected(bool connected);
     Q_INVOKABLE void openIpaPicker();
     Q_INVOKABLE void closeIpaPicker();

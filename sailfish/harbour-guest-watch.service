@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=iFish Watch
+
+[Service]
+ExecStart=/usr/bin/harbour-guest-panel --device Watch7,1
+Environment=QT_QPA_PLATFORM=wayland
+Environment=IDROID_COMPANION=1
+KillMode=control-group
+TimeoutStopSec=5s

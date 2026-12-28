@@ -73,3 +73,7 @@ iOS 和 iPadOS 安装官方 iDroidAudio.driver，通过私有 IDAU 连接向 Pul
 安装有 org.sailfishos.QuickShare 会话服务时，手机启动准备官方 idroid-airdrop.dylib，监听来宾原子发布的 send- 目录。接管前后检查普通文件与链接，在主机私有临时目录逐项展示。文字和链接作为 Text.txt。打开选择页后才答复 .opened，失败答复 .failed。由用户逐文件选择接收方，复用已有服务的 Discover、Send、GetJob 和 Cancel。页面依据任务最终状态显示结果，关闭后清理本次暂存。没有实现 AWDL。
 
 WSL 的 share-batch 覆盖文件、文本重名、符号链接拒绝、应答和清理。JP2601 已安装 sfos-quickshare 0.3.0-6，在独立会话总线用模拟服务加载真实 QuickShare.qml，通过成功、失败、取消、重试测试。未向外部设备发文件，仍需在 iOS 分享面板和真实接收端验证。
+
+### 7.1 伴随启动
+
+手机启动时检测已安装的 Watch7,1 系统。可用时浮动菜单增加“手表”，经用户会话总线启动独立的 harbour-guest-watch.service。两套系统使用各自的目录锁、scratch、GPU 套接字和显示端口。菜单根据操作数重新计算横竖屏行数。未准备好 watchOS 时不显示按钮，服务也不会触发下载。

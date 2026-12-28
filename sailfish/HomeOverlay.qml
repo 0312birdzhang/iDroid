@@ -27,8 +27,9 @@ Item {
     readonly property real groupX: positionX * Math.max(0, width - buttonSize)
     readonly property real groupY: positionY * Math.max(0, height - buttonSize)
     readonly property int columns: width > height ? 4 : 3
+    readonly property int rows: Math.ceil(actions.length / columns)
     readonly property real unit: Math.max(16, Math.min(Theme.itemSizeLarge * 1.26,
-        width / (columns + 0.55), height / (12 / columns + 1.35)))
+        width / (columns + 0.55), height / (rows + 1.35)))
     readonly property var actions: [
         ["back", "back", tr("Back", "返回")], ["home", "home", tr("Home", "主屏幕")],
         ["switcher", "media-albums", tr("Switcher", "多任务")],
@@ -37,7 +38,7 @@ Item {
         ["L", "location", tr("Location", "定位服务")], ["audio", "speaker", tr("Audio out", "音频输出")],
         ["awake", "display", tr("Stay awake", "屏幕常亮")], ["switch", "service-devices", tr("Systems", "切换系统")],
         ["restart", "refresh", tr("Restart", "重启系统")]
-    ]
+    ].concat(watchAvailable ? [["watch", "watch", tr("Watch", "手表")]] : [])
     function tr(en, cn) { return zh ? cn : en }
     function updateRegion() {
         homeOverlay.setButtonRects([expanded ? Qt.rect(0, 0, width, height)
@@ -48,6 +49,11 @@ Item {
         clearError.restart()
     }
     function activate(key) {
+        if (key === "watch") {
+            if (homeOverlay.startWatch()) expanded = false
+            else report(tr("Cannot start Watch", "无法启动手表"))
+            return
+        }
         if (key === "audio") {
             audio = true
             homeOverlay.refreshOutputs()
@@ -192,7 +198,7 @@ Item {
             id: card
             anchors.centerIn: parent
             width: (root.columns + 0.24) * root.unit
-            height: (12 / root.columns + 1.06) * root.unit
+            height: (root.rows + 1.06) * root.unit
             radius: root.unit * 0.26
             color: "#f51a202c"
             border.color: "#42ffffff"

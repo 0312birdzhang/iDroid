@@ -41,6 +41,7 @@ HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
     view.rootContext()->setContextProperty(QStringLiteral("ipaAvailable"), false);
     view.rootContext()->setContextProperty("overlayVisible", false);
     view.rootContext()->setContextProperty("guestPlaying", false);
+    setWatchAvailable(false);
     connect(&view, &QWindow::visibleChanged, this, [this](bool visible) {
         view.rootContext()->setContextProperty("overlayVisible", visible);
     });
@@ -218,6 +219,18 @@ void HomeOverlay::preferOutput(const QString& name) {
         if (call->isError()) emit outputFailed();
         refreshOutputs();
     });
+}
+
+void HomeOverlay::setWatchAvailable(bool available) {
+    view.rootContext()->setContextProperty("watchAvailable", available);
+}
+
+bool HomeOverlay::startWatch() {
+    // A separate service keeps both the guest process group and stop timeout independent.
+    auto request = QDBusMessage::createMethodCall("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", "StartUnit");
+    request << QStringLiteral("harbour-guest-watch.service") << QStringLiteral("replace");
+    return QDBusConnection::sessionBus().call(request, QDBus::Block, 1500).type() == QDBusMessage::ReplyMessage;
 }
 
 bool HomeOverlay::relaunch(bool restart) {

@@ -21,6 +21,6 @@ launcher.files = harbour-guest-panel.desktop
 launcher.path = /usr/share/applications
 icon.files = harbour-guest-panel.png
 icon.path = /usr/share/icons/hicolor/128x128/apps
-service.files = harbour-guest-panel.service
+service.files = harbour-guest-panel.service harbour-guest-watch.service
 service.path = /usr/lib/systemd/user
 INSTALLS += target launcher icon service

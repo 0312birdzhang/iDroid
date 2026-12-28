@@ -111,6 +111,7 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{_datadir}/applications/%{name}.desktop
 %{_datadir}/icons/hicolor/128x128/apps/%{name}.png
 %{_prefix}/lib/systemd/user/%{name}.service
+%{_prefix}/lib/systemd/user/harbour-guest-watch.service
 %{_libexecdir}/%{name}/display-relay
 %{_libexecdir}/%{name}/fwprep
 %{_libexecdir}/%{name}/ikernel
@@ -129,6 +130,7 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 * Tue Dec 29 2026 iFish - 0.13.0-3
 - Feed the upstream Wi-Fi control link from ConnMan for the experimental CarPlay boot.
 - Open a Quick Share recipient picker for guest AirDrop exports when sfos-quickshare is installed.
+- Launch an installed Watch companion in an independent user service.
 
 * Tue Dec 29 2026 iFish - 0.13.0-2
 - Install the phone layout, camera, Maps and Core Motion components from v0.13.0.

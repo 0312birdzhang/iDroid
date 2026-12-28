@@ -445,6 +445,7 @@ public:
         }
         bootClock.start();
         homeOverlay.setEnabled(!watch);
+        if (phone) homeOverlay.setWatchAvailable(!FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem().isEmpty());
         const QDir firmwareDir(installed);
         firmware = firmwareDir.absolutePath();
         root = firmwareDir.filePath(QStringLiteral("root"));
@@ -1447,6 +1448,8 @@ int main(int argc, char* argv[]) {
     const int index = FirmwareSetup::indexForModel(model);
     if (index < 0) options.showHelp(EXIT_FAILURE);
     FirmwareSetup setup(options.value(firmware), index);
+    if (qgetenv("IDROID_COMPANION") == "1" && (!setup.isWatch() || setup.selectedSystem().isEmpty()))
+        return EXIT_FAILURE;
     std::unique_ptr<PanelWindow> window;
     QQuickView setupView;
     auto openPanel = [&] {

@@ -12,6 +12,8 @@ Item {
     property bool panelConnected: true
     property bool managedSession: true
     property bool ipaAvailable: true
+    property bool guestPlaying: false
+    property bool watchAvailable: false
     property bool overlayVisible: false
     property string ipaAction: "IPA"
     property string lastAction
@@ -27,6 +29,7 @@ Item {
         function goHome() { lastAction = "home" }
         function guestAction(key) { lastAction = key; return true }
         function openIpaPicker() { lastAction = "ipa" }
+        function startWatch() { lastAction = "watch"; return true }
         function relaunch(restart) { lastAction = restart ? "restart" : "switch"; return true }
     }
     Window {
@@ -50,6 +53,15 @@ Item {
             mousePress(menu, x, y)
             wait(delay || 20)
             mouseRelease(menu, x, y)
+        }
+        function test_watch() {
+            watchAvailable = true
+            compare(menu.rows, 5)
+            compare(menu.actions[12][0], "watch")
+            menu.activate("watch")
+            compare(lastAction, "watch")
+            watchAvailable = false
+            compare(menu.rows, 4)
         }
         function test_controls() {
             for (var i = 0; i < 8; ++i) {
