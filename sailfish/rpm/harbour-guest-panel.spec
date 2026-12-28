@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.13.0
-Release:    1
+Release:    2
 Summary:    iFish - iDroid client for Sailfish OS
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -59,6 +59,9 @@ install -D -m755 display-relay %{buildroot}%{_libexecdir}/%{name}/display-relay
 install -D -m755 build/sailfish-gpu/fwprep %{buildroot}%{_libexecdir}/%{name}/fwprep
 install -D -m755 build/sailfish-kernel/ikernel %{buildroot}%{_libexecdir}/%{name}/ikernel
 install -D -m644 build/sailfish-gpu/idroid-daemon %{buildroot}%{_datadir}/%{name}/guest/idroid-daemon
+for lib in status-bar map-snapshot camera-zoom sensors; do
+    install -m644 "build/sailfish-gpu/idroid-$lib.dylib" %{buildroot}%{_datadir}/%{name}/guest/
+done
 install -D -m644 build/sailfish-gpu/ISP.mediacapture %{buildroot}%{_datadir}/%{name}/guest/ISP.mediacapture
 install -D -m644 build/guest-location/idroid-gps.dylib %{buildroot}%{_datadir}/%{name}/guest/idroid-gps.dylib
 chmod 644 %{buildroot}%{_datadir}/applications/%{name}.desktop \
@@ -117,6 +120,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Tue Dec 29 2026 iFish - 0.13.0-2
+- Install the phone layout, camera, Maps and Core Motion components from v0.13.0.
+
 * Mon Dec 28 2026 iFish - 0.13.0-1
 - Merge upstream v0.13.0 (4303b0f1) and ship its GPU runtime and unified guest daemon.
 

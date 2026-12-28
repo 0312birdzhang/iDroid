@@ -402,6 +402,14 @@ public:
         }
         // On iOS and iPadOS the unified daemon owns both DNS and IPA installation.
         const QString daemonError = watch ? QString() : prepareDaemon(root, guestDaemon);
+        if (phone) {
+            const QDir source = QFileInfo(guestDaemon).dir();
+            for (const char* module : {"status-bar", "map-snapshot", "camera-zoom", "sensors"}) {
+                const QString file = QStringLiteral("idroid-%1.dylib").arg(QString::fromLatin1(module));
+                const QString error = prepareDaemon(root, source.filePath(file));
+                if (!error.isEmpty()) { fail(file + QStringLiteral(": ") + error); return; }
+            }
+        }
         QStringList jobArgs{QStringLiteral("job"), QStringLiteral("-root"), root};
         if (!watch && qgetenv("IDROID_IAP_IN") == "1") jobArgs << QStringLiteral("-carplay");
         const QString jobError = runFwprep(jobArgs, watch ? -1 : 10000);

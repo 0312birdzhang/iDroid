@@ -33,7 +33,7 @@ ZLIB_LICENSE=/home/pc/code/zlib-arm64/zlib-1.3.1/LICENSE \
 sh sailfish/build-fwprep.sh
 ```
 
-可省略 `--apk` 和路径，直接下载上游正式版 APK。脚本校验固定版本和 SHA-256，读取上游许可证需要联网。确认 `build/sailfish-gpu/` 有 `idroid-daemon`、`fwprep` 和许可证，`build/sailfish-kernel/ikernel` 与 `build/guest-location/idroid-gps.dylib` 均已生成。
+可省略 `--apk` 和路径，直接下载上游正式版 APK。脚本校验固定版本和 SHA-256，只有本地缺少对应摘要的许可证时才会重新下载。升级时用各固定提交的 LICENSE 核对摘要。确认 `build/sailfish-gpu/` 有 `idroid-daemon`、四个 Guest 动态库、`fwprep` 和许可证，`build/sailfish-kernel/ikernel` 与 `build/guest-location/idroid-gps.dylib` 均已生成。
 
 遇到 `cannot find -lz` 时检查上述 lib 目录下的 aarch64 静态库 `libz.a`。如需重建，在 `/home/pc/code/zlib-arm64/zlib-1.3.1` 源码目录运行 `CHOST=aarch64-linux-gnu ./configure --static --prefix=/home/pc/code/zlib-arm64/install` 和 `make -j6 && make install`。
 

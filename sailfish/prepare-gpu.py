@@ -38,21 +38,34 @@ def main():
                               "libidroid_vulkan.so")}
         files["licenses/android-notices.txt"] = apk.read("assets/NOTICES.txt")
         files["turnip/vulkan.adreno.so"] = apk.read("lib/arm64-v8a/libvulkan_freedreno.so")
-        files["idroid-daemon"] = apk.read("assets/daemons/idroid-daemon")
+        for name in ("idroid-daemon", "idroid-status-bar.dylib", "idroid-map-snapshot.dylib",
+                     "idroid-camera-zoom.dylib", "idroid-sensors.dylib"):
+            files[name] = apk.read("assets/daemons/" + name)
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")
         for name in ("reims-graphics", "Info.plist", "wire-version-3", "_CodeSignature/CodeResources"):
             path = f"{bundle}/{name}"
             files[path] = apk.read("assets/gpu/" + path)
             files["watch/" + path] = apk.read("assets/gpu-watch/" + path)
 
+    output = Path(__file__).resolve().parents[1] / "build/sailfish-gpu"
     source_links = [f"https://github.com/tiann/iDroid/tree/{REVISION}"]
+    # LICENSE at each pinned commit. A locally supplied APK can be staged offline.
+    license_hashes = {
+        "reims-vgpu": "dc58aff96de47fca3e024ce8d89021e18f8a6f5b684446f0200fd824b4bd53dd",
+        "metal2vulkan": "672ded943eeab6d5fdb81c68fd3cf4e2a10fc324dc52c23feb8dded444b9207b",
+    }
     for project, revision in UPSTREAM.items():
         source_links.append(f"https://github.com/steelbrain/{project}/tree/{revision}")
-        files[f"licenses/{project}.txt"] = download(
-            f"https://raw.githubusercontent.com/steelbrain/{project}/{revision}/LICENSE")
+        name = f"licenses/{project}.txt"
+        cached = output / name
+        notice = cached.read_bytes() if cached.is_file() else b""
+        if hashlib.sha256(notice).hexdigest() != license_hashes[project]:
+            notice = download(f"https://raw.githubusercontent.com/steelbrain/{project}/{revision}/LICENSE")
+            if hashlib.sha256(notice).hexdigest() != license_hashes[project]:
+                parser.error(f"Check the license for {project} at {revision}")
+        files[name] = notice
     files["licenses/sources.txt"] = ("\n".join(source_links) + "\n").encode("utf-8")
 
-    output = Path(__file__).resolve().parents[1] / "build/sailfish-gpu"
     for name, data in files.items():
         destination = output / name
         destination.parent.mkdir(parents=True, exist_ok=True)
