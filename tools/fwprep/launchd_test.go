@@ -4751,3 +4751,128 @@ func TestWatchHealthliteMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenTimeUsageJobs(t *testing.T) {
+	for _, product := range []string{"iPhone OS", "Watch OS", "Apple TVOS"} {
+		t.Run(product, func(t *testing.T) {
+			root := t.TempDir()
+			xpc := filepath.Join(root, "System/Library/xpc")
+			db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+			core := filepath.Join(root, "System/Library/CoreServices")
+			prefs := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.ScreenTimeAgent.plist")
+			for _, dir := range []string{xpc, db, core, filepath.Dir(prefs)} {
+				if err := os.MkdirAll(dir, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put := func(path string, v map[string]any) {
+				t.Helper()
+				if err := writePlist(path, v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(filepath.Join(core, "SystemVersion.plist"), map[string]any{"ProductName": product})
+			cache := filepath.Join(xpc, "launchd.plist")
+			disabled := filepath.Join(db, "disabled.plist")
+			jobs := map[string]any{"native": map[string]any{"Label": "com.example.kept"}}
+			overrides := map[string]any{"com.example.unrelated": true}
+			want := map[string]bool{
+				"com.apple.contextstored":           product == "iPhone OS",
+				"com.apple.coreduetd":               product == "iPhone OS",
+				"com.apple.UsageTrackingAgent":      product == "iPhone OS",
+				"com.apple.ScreenTimeSettingsAgent": false,
+				"com.apple.ManagedSettingsAgent":    false,
+			}
+			for label := range want {
+				jobs[label] = map[string]any{"Label": label, "RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}, "MachServices": map[string]any{label: true}}
+				overrides[label] = true
+			}
+			put(cache, map[string]any{"LaunchDaemons": jobs})
+			put(disabled, overrides)
+			// Start with no preferences, then toggle activity off and on across boots.
+			for _, state := range []string{"fresh", "off", "on", "repeat"} {
+				if state == "off" || state == "on" {
+					put(prefs, map[string]any{"ScreenTimeEnabled": state == "on"})
+				}
+				if err := jobCmd([]string{"-root", root}); err != nil {
+					t.Fatal(err)
+				}
+				live, ok := binaryLaunchdJobs(cache)
+				if !ok {
+					t.Fatal("missing launchd cache")
+				}
+				raw, err := os.ReadFile(disabled)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var flags map[string]any
+				if _, err := plist.Unmarshal(raw, &flags); err != nil {
+					t.Fatal(err)
+				}
+				if flags["com.example.unrelated"] != true {
+					t.Fatal("lost unrelated override")
+				}
+				for label, supported := range want {
+					enabled := supported && state != "off"
+					job, present := live[label].(map[string]any)
+					if present != enabled || (enabled && flags[label] != nil) || (!enabled && flags[label] != true) {
+						t.Errorf("%s %s: present=%t disabled=%v, want enabled=%t", state, label, present, flags[label], enabled)
+					}
+					if present && (job["RunAtLoad"] != nil || job["KeepAlive"] != nil || job["LaunchEvents"] != nil || job["MachServices"] == nil) {
+						t.Errorf("%s must start on demand", label)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestScreenTimeFailureKeepsCarPlay(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	core := filepath.Join(root, "System/Library/CoreServices")
+	for _, dir := range []string{filepath.Dir(cache), core} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writePlist(filepath.Join(core, "SystemVersion.plist"), map[string]any{"ProductName": "iPhone OS"}); err != nil {
+		t.Fatal(err)
+	}
+	carPlay := []string{"com.apple.carkitd", "com.apple.caraccessoryd"}
+	jobs := map[string]any{"native": map[string]any{"Label": "com.apple.lsd"}}
+	for _, label := range carPlay {
+		jobs[label] = map[string]any{"Label": label}
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": jobs}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-root", root, "-carplay"}
+	if err := jobCmd(args); err != nil {
+		t.Fatal(err)
+	}
+	// A current cache already has CarPlay. Only Screen Time needs the original.
+	if err := os.WriteFile(cache+".orig", []byte("damaged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobCmd(args); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := binaryLaunchdJobs(cache)
+	flags := readDict(t, filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist"))
+	for _, label := range carPlay {
+		if live[label] == nil || flags[label] != nil {
+			t.Errorf("lost working CarPlay job %s", label)
+		}
+	}
+	if flags["com.apple.UsageTrackingAgent"] != true {
+		t.Fatal("missing Screen Time job left enabled")
+	}
+	// If CarPlay itself needs the damaged original, report the failure.
+	if err := syncRestoredJobs(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobCmd(args); err == nil {
+		t.Fatal("ignored missing CarPlay jobs")
+	}
+}
