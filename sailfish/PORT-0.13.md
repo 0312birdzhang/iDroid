@@ -37,3 +37,7 @@ WSL 已通过 sailfish/tests/phone-display.cpp。JP2601 的 1032×2272 屏幕在
 ### 3.1 手机信号
 
 新增默认关闭的手机信号开关。启用后利用已有电池轮询周期异步读取 oFono 网络注册状态，最多合并两路，按 kernel/cellular.h 生成 IDCL 记录。断线重传，关闭时发送空记录清除上次覆盖。只同步显示字段，不提供蜂窝通话能力。WSL 的 cellular-report 测试覆盖双卡、漫游、无服务、清除与 UTF-8 截断。设备有两个 ril 接口，本次检查均未公布 NetworkRegistration，仍需有网络注册的 SIM 卡验证。
+
+### 3.2 锁屏
+
+默认关闭。开关同步至 fwprep job -lockscreen。Qt 或 SDL 焦点与 MCE 亮屏信号合并，使用 IDPW 电源回报确认侧键动作。WSL 的 guest-lock 测试通过，覆盖快速离开和返回、重复事件、重试与过期。仍需真机验证切出、熄屏、切回和手动唤醒。来宾不设置密码。

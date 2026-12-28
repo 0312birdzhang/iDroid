@@ -10,6 +10,7 @@
 #include "location-link.h"
 #include "watch-panel.h"
 #include "phone-display.h"
+#include "guest-lock.h"
 
 #include <QBackingStore>
 #include <QCommandLineParser>
@@ -274,6 +275,20 @@ public:
     explicit PanelWindow(bool isWatch) : watch(isWatch), homeOverlay(this), backingStore(this), direct(this) {
         setTitle(QGuiApplication::applicationDisplayName());
         setSurfaceType(QSurface::RasterSurface);
+        lockClock.start();
+        lockFocus.setSingleShot(true);
+        lockFocus.setInterval(300);
+        lockRetry.setInterval(500);
+        connect(&lockFocus, &QTimer::timeout, this, [this] {
+            if (!lockEnabled || (useSdl && !sdlReady)) return;
+            const bool foreground = displayAwake && (useSdl ? sdlActive : isActive() && isExposed());
+            if (foreground == lockForeground) return;
+            lockForeground = foreground;
+            lockGate.want(foreground, lockClock.elapsed());
+            reconcileLock(false);
+        });
+        connect(&lockRetry, &QTimer::timeout, this, [this] { reconcileLock(false); });
+        connect(this, &QWindow::activeChanged, this, [this] { if (lockEnabled && !useSdl) lockFocus.start(); });
         connect(&homeOverlay, &HomeOverlay::homeRequested, this, [this] {
             if (socket.state() != QAbstractSocket::ConnectedState) return;
             releaseContacts();
@@ -311,6 +326,9 @@ public:
             headerBytes = pixelBytes = 0;
             copyPending = false;
             panelOn = true;
+            powerKnown = false;
+            ++powerGeneration;
+            powerHeld = false;
             contacts.fill(Contact());
             watchInput.reset();
             updateLocationActivity();
@@ -320,6 +338,7 @@ public:
         connect(&hardware, &HostHardware::displayAwake, this, [this](bool awake) {
             if (!phone || displayAwake == awake) return;
             displayAwake = awake;
+            if (lockEnabled) lockFocus.start();
             qInfo("Host display awake=%d", int(awake));
             if (!awake) releaseContacts();
             if (useSdl) {
@@ -404,6 +423,7 @@ public:
             display = PhoneDisplay::fit(pixels, settings.value("display/points", -1).toInt(), reduced,
                                         settings.value("display/immersive", false).toBool());
             island = settings.value("display/island", "off").toString();
+            lockEnabled = settings.value("display/lock", false).toBool();
             if (!islandModes.contains(island)) island = "off";
             qInfo() << "iPhone display" << display.spec() << "host" << pixels << "island" << island;
         }
@@ -447,6 +467,7 @@ public:
         }
         QStringList jobArgs{QStringLiteral("job"), QStringLiteral("-root"), root};
         if (phone) jobArgs << "-island-fill" << (island == "always" ? "yes" : "no");
+        if (phone) jobArgs << "-lockscreen" << (lockEnabled ? "yes" : "no");
         if (!watch && qgetenv("IDROID_IAP_IN") == "1") jobArgs << QStringLiteral("-carplay");
         const QString jobError = runFwprep(jobArgs, watch ? -1 : 60000);
         if (!jobError.isEmpty() && (phone || watch || qgetenv("IDROID_IAP_IN") == "1")) { fail(jobError); return; }
@@ -514,6 +535,7 @@ protected:
     }
 
     void exposeEvent(QExposeEvent*) override {
+        if (lockEnabled && !useSdl) lockFocus.start();
         updateLocationActivity();
         draw();
     }
@@ -915,6 +937,8 @@ private:
                 const auto height = qFromLittleEndian<quint32>(header.data() + 8);
                 if (kind == powerMagic) {
                     panelOn = width != 0;
+                    powerKnown = true;
+                    reconcileLock(true);
                     if (!panelOn) releaseContacts();
                     updateLocationActivity();
                     requestUpdate();
@@ -1049,6 +1073,7 @@ private:
         if (sdlReady && useSdl && sdl.state() == QProcess::Running)
             sdl.write(active ? "1" : "0", 1);
         sdlActive = active;
+        if (lockEnabled) lockFocus.start();
         homeOverlay.setExternalActive(active);
         updateLocationActivity();
     }
@@ -1104,6 +1129,23 @@ private:
         socket.abort(); // Retry with pictures enabled, including the current frame.
     }
 
+    void reconcileLock(bool fresh) {
+        if (!lockEnabled || !lockGate.pending()) return;
+        if (lockGate.step(powerKnown && !powerHeld, panelOn, fresh, lockClock.elapsed())) {
+            powerHeld = true;
+            const auto generation = ++powerGeneration;
+            packet({keyMagic, 0x0c, 0x30, 1, 0});
+            QTimer::singleShot(150, this, [this, generation] {
+                if (powerGeneration != generation) return;
+                packet({keyMagic, 0x0c, 0x30, 0, 0});
+                powerHeld = false;
+                reconcileLock(true);
+            });
+        }
+        if (lockGate.pending()) lockRetry.start();
+        else lockRetry.stop();
+    }
+
     void selectPictures() {
         const bool bgra = phone && qgetenv("IDROID_PANEL_BGRA") != "0";
         packet({noPicturesMagic, (useSdl || !displayAwake) ? 2u : direct.active() ? 1u : 0u, bgra ? bgraFrameMagic : 0u, 0, 0});
@@ -1145,7 +1187,7 @@ private:
             if (action != WatchInput::Pass) return;
         }
         if (!panelOn) {
-            if (phase == Down && rect.contains(position)) {
+            if (phase == Down && rect.contains(position) && !powerHeld && !lockGate.pending()) {
                 packet({keyMagic, 0x0c, 0x30, 1, 0});
                 packet({keyMagic, 0x0c, 0x30, 0, 0});
             }
@@ -1273,6 +1315,11 @@ private:
     quint16 port = 0;
     bool displayAwake = true;
     bool panelOn = true;
+    bool lockEnabled = false, lockForeground = true, powerKnown = false, powerHeld = false;
+    quint64 powerGeneration = 0;
+    GuestLock lockGate;
+    QElapsedTimer lockClock;
+    QTimer lockFocus, lockRetry;
     const bool traceCopy = qEnvironmentVariableIsSet("IDROID_COPY_TRACE");
     qint64 receiveStart = 0, received = 0;
     quint32 sequence = 0;
@@ -1360,6 +1407,7 @@ int main(int argc, char* argv[]) {
             settings.setValue("display/island", islandModes.value(setupView.rootObject()->property("islandIndex").toInt(), "off"));
             settings.setValue("display/immersive", setupView.rootObject()->property("immersive"));
             settings.setValue("hardware/cellular", setupView.rootObject()->property("mobileSignal"));
+            settings.setValue("display/lock", setupView.rootObject()->property("lockGuest"));
         }
         window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
@@ -1398,6 +1446,10 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("islandDefault", qMax(0, islandModes.indexOf(QSettings().value("display/island", "off").toString())));
     context->setContextProperty("immersiveDefault", QSettings().value("display/immersive", false).toBool());
     context->setContextProperty("mobileDefault", QSettings().value("hardware/cellular", false).toBool());
+    context->setContextProperty("lockDefault", QSettings().value("display/lock", false).toBool());
+    context->setContextProperty("lockTitle", localized("iOS Lock Screen", "iOS 锁定屏幕"));
+    context->setContextProperty("lockHint", localized("Show the iOS Lock Screen after leaving iFish or turning off the display. Only Sailfish checks your passcode.",
+        "切到后台或熄屏后，返回时显示 iOS 锁屏。设备密码仍由 Sailfish 验证。"));
     context->setContextProperty("mobileTitle", localized("Mobile signal", "手机信号"));
     context->setContextProperty("mobileHint", localized("Show Sailfish carrier, network type and signal strength in iOS. Display only.",
         "在 iOS 中显示 Sailfish 的运营商、网络类型和信号强度。仅用于显示。"));
