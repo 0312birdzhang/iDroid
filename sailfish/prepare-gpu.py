@@ -8,13 +8,13 @@ from urllib.request import urlopen
 import zipfile
 
 
-RELEASE_TAG = "v0.12.0"
-REVISION = "84de598348e94b9dc246fa59b4b42888b4da8d51"
+RELEASE_TAG = "v0.13.0"
+REVISION = "4303b0f16d2c339d9c2df44ad9711fa0fa5d4673"
 RELEASE = f"https://github.com/tiann/iDroid/releases/download/{RELEASE_TAG}/iDroid-{RELEASE_TAG}.apk"
-RELEASE_SHA256 = "3990d036f47aebf5391faa9812a79b5ca5a536f70c7f93c8b4c9f528ff3fada8"
+RELEASE_SHA256 = "15ce45c1636adc0d69777b6eaf7499c42d876cc20ae7d689790e86d81407ef68"
 UPSTREAM = {
-    "reims-vgpu": "e343e4c18365b9e0fcd17b6f6b4bdc8f9fa9fbf1",
-    "metal2vulkan": "e57bd01c3643bb89bf70814d7563ec0b1d899fa2",
+    "reims-vgpu": "3b899cbdf39314775630789ea9969b660c89e82a",
+    "metal2vulkan": "2d78d33a4aeacb7a25ba39c3d42dea265a008d6a",
 }
 
 
@@ -38,8 +38,7 @@ def main():
                               "libidroid_vulkan.so")}
         files["licenses/android-notices.txt"] = apk.read("assets/NOTICES.txt")
         files["turnip/vulkan.adreno.so"] = apk.read("lib/arm64-v8a/libvulkan_freedreno.so")
-        files["idroid-dns"] = apk.read("assets/daemons/idroid-dns")
-        files["idroid-installd"] = apk.read("assets/daemons/idroid-installd")
+        files["idroid-daemon"] = apk.read("assets/daemons/idroid-daemon")
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")
         for name in ("reims-graphics", "Info.plist", "wire-version-3", "_CodeSignature/CodeResources"):
             path = f"{bundle}/{name}"

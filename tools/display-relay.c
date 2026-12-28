@@ -105,7 +105,8 @@ int main(int argc, char** argv) {
   sa.sun_family = AF_UNIX;
   const char* custom_name = getenv("IDROID_DISPLAY_SOCKET");
   const int dedicated = custom_name && *custom_name;
-  const char* name = dedicated ? custom_name : IDROID_DISPLAY_LINK_NAME;
+  const char* name = dedicated ? custom_name :
+      getenv(IDROID_COMPANION_DISPLAY_ENV) ? IDROID_COMPANION_DISPLAY_NAME : IDROID_DISPLAY_LINK_NAME;
   const size_t n = strlen(name);
   if (n >= sizeof sa.sun_path) return 2;
   memcpy(sa.sun_path + 1, name, n);
@@ -114,6 +115,14 @@ int main(int argc, char** argv) {
     int app = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (app < 0) return 1;
     if (connect(app, (struct sockaddr*)&sa, length) == 0) {
+      if (getenv(IDROID_COMPANION_DISPLAY_ENV)) {
+        struct ucred peer;
+        socklen_t len = sizeof peer;
+        if (getsockopt(app, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || len != sizeof peer || peer.uid != getuid()) {
+          close(app);
+          return 1;
+        }
+      }
       struct pollfd p[2] = {{host, POLLIN, 0}, {app, POLLIN, 0}};
       int up = 1;
       while (up) {

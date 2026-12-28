@@ -1,23 +1,26 @@
 # CarPlay display encoder
 
-The optional arm64e plugin reuses the camera encoder's H.264 framing
-and ordered VideoToolbox replies for the `ftvc` codec requested by the
-CarPlay virtual display on iOS 24B156. The camera build continues to
+The arm64e plugin reuses the camera encoder's H.264 framing
+and ordered VideoToolbox replies for the `ftvc` codec requested on iOS 24B156
+by the CarPlay virtual display, and by `airplayd` when it mirrors the screen to
+an AirPlay receiver in H.264. The camera build continues to
 register only the `avc1` encoder.
 
 ## Wireless setup
 
-This experimental path is off by default. Use Android 16 or later with
+This experimental path is on by default. It needs Android 16 or later and
 a regular iPhone14,7 guest on 24B156. The receiver must already be
-paired with Android and support Wireless iAP, a WPA2 access point and
-an IPv4 CarPlay session. Authentication remains between the guest and
+paired with Android and support Wireless iAP and an IPv4 CarPlay session:
+either a direct `0x4301` session on a WPA2 access point, or a credential-only
+`0x5701`/`0x5703` handoff (WPA2 or WPA3) with DHCP/gateway peer discovery.
+Authentication remains between the guest and
 the receiver. No accessory credentials are provided by this project.
 
-1. Build the VideoToolbox encoder plug-in (`scripts/build-airplay.sh`)
-   before packing the APK. Add a line containing `--carplay` to the
-   phone's `files/ikernel.args`, preserving other options. Restart the
-   guest. Safe mode, custom programs, iPad and Mac boots do not start a
-   display. For Bluetooth alone use `--carplay-bluetooth` instead.
+1. For an APK of your own, build the VideoToolbox encoder plug-in
+   (`scripts/build-airplay.sh`) before packing it. Safe mode, custom
+   programs, iPad and Mac boots do not start a display. For Bluetooth
+   alone add a line containing `--carplay-bluetooth` to the phone's
+   `files/ikernel.args`, preserving other options, and restart the guest.
 2. Enable Bluetooth and Wi-Fi on Android. Allow Nearby devices and
    precise location while using the app, and turn on location services
    so Android can provide the network identity to the guest. A VPN can
@@ -34,8 +37,8 @@ the receiver. No accessory credentials are provided by this project.
 
 To reconnect, reopen the guest Bluetooth page and start a fresh request
 on the receiver. To leave the local network, turn off Wi-Fi in the guest
-or shut down the guest. To disable the experiment, remove the option
-and restart the guest. An unavailable encoder disables the display for
+or shut down the guest. To disable the experiment, add a line containing
+`--no-carplay` to `files/ikernel.args` and restart the guest. An unavailable encoder disables the display for
 that boot and produces a warning in the app log.
 
 For troubleshooting, check for `Requested head unit Wi-Fi` and
@@ -44,10 +47,23 @@ The first records a request. The second requires a usable local IPv4
 address on the receiver's subnet. Connecting the network alone does
 not verify the video stream. Avoid sharing raw traces or network names.
 
-The guest-initiated channel and display were exercised on a Samsung
-Galaxy S25+ running Android 16 with a Xiaomi TV receiver. The reverse
-RFCOMM role has protocol tests. Factory automotive receivers and
-wireless audio routing have not been verified.
+Android's prompt can take ten seconds or more to list the receiver's
+network, longer than some receivers wait. If the receiver names its
+channel, Android scans that one first. If the prompt stays empty, close
+it and start a fresh request on the receiver.
+
+### Receivers tried
+
+| Receiver | Phone | What worked |
+| --- | --- | --- |
+| Factory head unit of a 2020 BMW X3 | Samsung Galaxy S25+, Android 16 | Credential-only Wi-Fi handoff, picture, wireless audio streaming, touch screen, rotary controller, steering-wheel buttons and navigation, with a drive of 196 seconds without an encoder error |
+| DiPlay 0.2.23 | Pixel 6, Android 17 | Reverse RFCOMM role, Android's Wi-Fi prompt, picture, touch and audio, only while DiPlay offers IPv4 |
+| Xiaomi TV | Samsung Galaxy S25+, Android 16 | Guest-initiated channel and display |
+
+The runs in the car used builds of the separate changes. The version with
+all of them has not been run in a car again. No other factory receiver
+has been tried, and phone calls and Siri through a receiver have not been
+verified.
 
 ## Build and plug-in loading
 
@@ -60,12 +76,11 @@ The app installs `H264H7.videoencoder` at
 loads natively when `airplayd` looks up `ftvc` (no `DYLD_INSERT_LIBRARIES`
 injection is needed). `H264H7EncoderRegister()` checks both the process
 name (`airplayd`) and `access("/dev/idroid-carplay-encoder", R_OK | W_OK)`.
-The kernel exposes and opens `/dev/idroid-carplay-encoder` only when
-`--carplay` is active on an iPhone guest and the caller is
-`/usr/libexec/airplayd`, so boots without `--carplay` do not register
-`ftvc`. Opening an encoder session selects mode 8 on the same-UID
-`camera.sock` before returning the stream. All camera capture devices
-remain exclusive to `cameracaptured`.
+The kernel exposes and opens `/dev/idroid-carplay-encoder` only on an
+iPhone guest and only to `/usr/libexec/airplayd`, also with
+`--no-carplay`: screen mirroring needs `ftvc` too. Opening an encoder session
+selects mode 11 on the same-UID `camera.sock` before returning the stream. All
+camera capture devices remain exclusive to `cameracaptured`.
 
 The wire format follows [camera mode 8](../camera/README.md#hardware-avc-recording).
 Android receives the width and height, then sends SPS and PPS lengths
@@ -78,7 +93,7 @@ The encoder converts full-range `420f` to video levels and retains
 video-range `420v`. The source PTS and duration, including unknown
 duration, remain intact. For supported progressive AVC configurations
 with VUI but no clock, the SPS gets a nominal variable-rate clock.
-An existing clock wins. The Android mode 8 encoder runs at a nominal
+An existing clock wins. The Android mode 11 encoder runs at a nominal
 30 fps. Display hints such as an expected rate of 60 fps do not
 reconfigure the codec. The plugin also honors per-frame sync requests.
 

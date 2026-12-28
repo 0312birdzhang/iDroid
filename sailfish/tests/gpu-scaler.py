@@ -51,8 +51,8 @@ try:
         if args.turnip:
             with open('/proc/%d/maps' % host.pid) as maps:
                 assert path + '/turnip/vulkan.adreno.so' in maps.read(), 'Private Turnip HAL was not loaded'
-        assert request(20, 1, 1, 2, 2, 10)[0] == 0xe00002c2
-        assert request(20, 1, 1, 2, 3, 10)[0] == 0xe00002d8
+        assert request(25, 1, 1, 2, 2, 10)[0] == 0xe00002c2
+        assert request(25, 1, 1, 2, 3, 10)[0] == 0xe00002d8
         assert request(13, 1, 1)[0] == 0
 finally:
     host.terminate()

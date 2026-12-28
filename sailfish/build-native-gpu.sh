@@ -19,11 +19,11 @@ export CARGO_BUILD_JOBS="${JOBS:-6}"
 export RVG_COMMITTED_METALLIBS=1
 export IDROID_HEADLESS_PANEL=1
 cargo +nightly-2026-11-03 rustc --release --target aarch64-unknown-linux-gnu -p reims-vgpu-c \
-    --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so \
+    --lib --crate-type cdylib --no-default-features -- -C link-arg=-Wl,-soname,libreims_vgpu.so \
     > "$out/runtime-build.log" 2>&1
 cargo +nightly-2026-11-03 build --release --target aarch64-unknown-linux-gnu \
     -p reims-vgpu-c -p reims-vgpu-vulkan --no-default-features \
-    --features reims-vgpu-c/vulkan --bin reims-vgpu-compile \
+    --bin reims-vgpu-compile \
     >> "$out/runtime-build.log" 2>&1
 cd "$repo"
 aarch64-linux-gnu-g++ -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \

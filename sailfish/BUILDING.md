@@ -12,7 +12,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File sailfish/build-rpm.ps1
 
 该命令复用 `build/` 里的内核、fwprep、Android Vulkan 库和 guest 文件。首次打包前按 [README](README.md) 准备两个固定版本的 arm64 deb 包、Rust nightly 和交叉编译器。每次打包会在 WSL 中执行 `build-panel-gpu.sh`，核对 GPU 源码和补丁，增量编译 Linux 后端，并同步同版本头文件。Git 和 Cargo 缓存默认在 `~/.cache/idroid-panel-gpu/`。
 
-从 0.7.1-5 开始，PowerShell 每次调用 `build-gpu-host.ps1` 重编 Android GPU host。默认使用 `D:/android_sdk/ndk/28.2.13676358`，其他位置设置 `$env:ANDROID_NDK` 指向 Windows NDK 根目录。默认使用 `build/sailfish-gpu-headers/` 下同步的头文件。先运行下方 `prepare-gpu.py` 准备链接库。生成的 `build/libgpuhost.so` 在 SDK 暂存时覆盖 APK 旧 host，保留 v0.12.0 的 iOS 和 watchOS 两套 wire 3 Metal bundle、Vulkan 库和编译助手。不要跳过 PowerShell 入口直接复用旧暂存目录。修改 `tools/fwprep` 后也需先重建它，旧版本不认识 `cache -screen-only`。
+从 0.7.1-5 开始，PowerShell 每次调用 `build-gpu-host.ps1` 重编 Android GPU host。默认使用 `D:/android_sdk/ndk/28.2.13676358`，其他位置设置 `$env:ANDROID_NDK` 指向 Windows NDK 根目录。默认使用 `build/sailfish-gpu-headers/` 下同步的头文件。先运行下方 `prepare-gpu.py` 准备链接库。生成的 `build/libgpuhost.so` 在 SDK 暂存时覆盖 APK 旧 host，保留 v0.13.0 的 iOS 和 watchOS 两套 wire 3 Metal bundle、Vulkan 库和编译助手。不要跳过 PowerShell 入口直接复用旧暂存目录。修改 `tools/fwprep` 后也需先重建它，旧版本不认识 `cache -screen-only`。
 
 ## 首次准备或更新组件
 
@@ -24,7 +24,7 @@ cd /mnt/d/code/iDroid
 export PATH=/home/pc/.cache/idroid-toolchain/go/bin:/usr/local/bin:/usr/bin:/bin
 go version # Go 1.26.0
 sh sailfish/build-ikernel.sh
-python3 sailfish/prepare-gpu.py --apk build/sailfish-gpu/iDroid-v0.12.0.apk
+python3 sailfish/prepare-gpu.py --apk build/sailfish-gpu/iDroid-v0.13.0.apk
 LD64=ld64.lld-20 python3 scripts/build-location.py
 (cd tools/fwprep && sh with-apfs.sh test ./...)
 CGO_CFLAGS=-I/home/pc/code/zlib-arm64/install/include \
@@ -33,7 +33,7 @@ ZLIB_LICENSE=/home/pc/code/zlib-arm64/zlib-1.3.1/LICENSE \
 sh sailfish/build-fwprep.sh
 ```
 
-可省略 `--apk` 和路径，直接下载上游正式版 APK。脚本校验固定版本和 SHA-256，读取上游许可证需要联网。确认 `build/sailfish-gpu/` 有 `idroid-installd`、`fwprep` 和许可证，`build/sailfish-kernel/ikernel` 与 `build/guest-location/idroid-gps.dylib` 均已生成。
+可省略 `--apk` 和路径，直接下载上游正式版 APK。脚本校验固定版本和 SHA-256，读取上游许可证需要联网。确认 `build/sailfish-gpu/` 有 `idroid-daemon`、`fwprep` 和许可证，`build/sailfish-kernel/ikernel` 与 `build/guest-location/idroid-gps.dylib` 均已生成。
 
 遇到 `cannot find -lz` 时检查上述 lib 目录下的 aarch64 静态库 `libz.a`。如需重建，在 `/home/pc/code/zlib-arm64/zlib-1.3.1` 源码目录运行 `CHOST=aarch64-linux-gnu ./configure --static --prefix=/home/pc/code/zlib-arm64/install` 和 `make -j6 && make install`。
 
@@ -42,9 +42,9 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.12.0-6.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-1.aarch64.rpm
 rpm -qpi "$pkg"
-rpm -qpl "$pkg" | grep -E '/(idroid-installd|fwprep|ikernel|bin/harbour-guest-panel|libgpuhost.so|native-gpu/.*)$'
+rpm -qpl "$pkg" | grep -E '/(idroid-daemon|fwprep|ikernel|bin/harbour-guest-panel|libgpuhost.so|native-gpu/.*)$'
 sha256sum "$pkg"
 ```
 

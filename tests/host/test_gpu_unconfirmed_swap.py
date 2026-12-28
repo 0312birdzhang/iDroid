@@ -38,6 +38,7 @@ KERNEL_SETUP = r"""
 #include <initializer_list>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <vector>
 #include "kernel/gpu_link.h"
 namespace gpulink=idroid::gpulink;
@@ -82,7 +83,7 @@ KERNEL_END = r"""
 }
 struct SwapEvent{uint64_t name,value;};
 struct Swap { uint64_t queued_ns=0; std::vector<SwapEvent> waits{{1,2}},signals{{3,4}}; };
-struct Front{ std::mutex lock; unsigned id=0; hostlink::Picture picture; }g_front;
+struct Front{ std::mutex lock; unsigned id=0; hostlink::Picture picture; bool retired=false,missed_scan=false; }g_front;
 std::atomic<bool> g_front_on_host{false};
 thread_local uint32_t t_front_read=0;
 bool prepare_picture(uint32_t,uint32_t surface,hostlink::Picture* picture){
@@ -97,7 +98,7 @@ int main(){
  unsigned cases=0;
  for(unsigned old:{0u,7u,8u}) for(unsigned kind=0;kind<3;++kind)
  for(bool producer_ok:{false,true}) for(bool hidden:{false,true}){
-  g_front.id=old;g_front.picture.surface=old;
+  g_front.id=old;g_front.picture.surface=old;g_front.retired=g_front.missed_scan=false;
   iosurface::holds.clear();if(old)iosurface::holds[old]=1;
   auto pinned=iosurface::holds;if(old!=7)++pinned[7];
   waits=hides=view_posts=scans=scanouts=0;
@@ -152,13 +153,14 @@ struct PresentStage{
  void locked(){}
  uint64_t posted(uint64_t n){return n;}
 };
+struct DisplayColorState{};
 struct Out{
  bool visible=true;
  void hide(){visible=false;}
  bool showing(){return visible;}
  bool wait_until_showing(std::chrono::milliseconds){visible=true;return true;}
  uint64_t display_period_ns(){return 8333333;}
- void note_presented(uint32_t swap,uint64_t target){assert(swap==17 && target==123456);++shows;}
+ void note_presented(uint32_t swap,uint64_t target,const DisplayColorState& = {}){assert(swap==17 && target==123456);++shows;}
 };
 int64_t display_clamp_period_ns(int64_t a,uint64_t){return a;}
 struct RgfxPresentSurfaceWait;
@@ -168,6 +170,7 @@ struct Host{
  std::mutex present_lock_;
  std::atomic<uint64_t> hide_epoch_{0};
  uint32_t shown_surface_=7,refused_surface_=0;
+ DisplayColorState sync_display_color_locked(){return {};}
  void present_none(const char*,uint64_t,FrameTrace*){shown_surface_=0;}
  uint64_t post_present(uint32_t surface){shown_surface_=surface;++posts;return posts;}
 """

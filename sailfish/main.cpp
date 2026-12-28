@@ -86,7 +86,7 @@ enum class RenderMode { Auto, GpuCopy, Cpu };
 const QString gpuPath = QStringLiteral("/usr/libexec/droid-hybris/system/bin/harbour-guest-panel");
 const QString nativeGpuPath = QStringLiteral("/usr/libexec/harbour-guest-panel/native-gpu");
 const QString displayRelay = QStringLiteral("/usr/libexec/harbour-guest-panel/display-relay");
-const QString dnsDaemon = QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-dns");
+const QString guestDaemon = QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-daemon");
 const QString cameraProvider = QStringLiteral("/usr/share/harbour-guest-panel/guest/ISP.mediacapture");
 const QString locationProvider = QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-gps.dylib");
 
@@ -400,20 +400,15 @@ public:
                 if (!error.isEmpty()) { fail(error); return; }
             }
         }
-        // fwprep job also refreshes the watch cache. The packaged daemons target iOS.
-        QString ipaError;
-        if (!watch) {
-            const QString dnsError = prepareDaemon(root, dnsDaemon);
-            if (!dnsError.isEmpty()) qWarning() << "DNS bridge unavailable" << dnsError;
-            ipaError = prepareDaemon(root, QStringLiteral("/usr/share/harbour-guest-panel/guest/idroid-installd"));
-        }
+        // On iOS and iPadOS the unified daemon owns both DNS and IPA installation.
+        const QString daemonError = watch ? QString() : prepareDaemon(root, guestDaemon);
         QStringList jobArgs{QStringLiteral("job"), QStringLiteral("-root"), root};
         if (!watch && qgetenv("IDROID_IAP_IN") == "1") jobArgs << QStringLiteral("-carplay");
         const QString jobError = runFwprep(jobArgs, watch ? -1 : 10000);
         if (!jobError.isEmpty() && (watch || qgetenv("IDROID_IAP_IN") == "1")) { fail(jobError); return; }
         if (!watch) {
-            if (ipaError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
-            else qWarning() << "IPA installer unavailable" << ipaError << jobError;
+            if (daemonError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
+            else qWarning() << "Guest DNS and IPA installer unavailable" << daemonError << jobError;
         }
         const QString registryError = runFwprep({QStringLiteral("registry"), QStringLiteral("-root"), root});
         if (!registryError.isEmpty()) qWarning("Could not update the iOS hardware registry: %s", qPrintable(registryError));
@@ -577,7 +572,6 @@ private:
         if (nativeGpu) {
             environment.insert(QStringLiteral("LD_LIBRARY_PATH"), nativeGpuPath + QStringLiteral(":/usr/lib/sailfish-native"));
             environment.insert(QStringLiteral("VK_ICD_FILENAMES"), nativeGpuPath + QStringLiteral("/freedreno_icd.json"));
-            environment.insert(QStringLiteral("IDROID_POOL_DMA_BUF"), QStringLiteral("1"));
         } else {
             // Outside /system/bin, Halium's linker can omit both APEX ICU and the HAL directory.
             QStringList paths{gpuPath};

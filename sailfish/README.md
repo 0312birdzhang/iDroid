@@ -19,7 +19,7 @@ Choose `Watch7,1` for the 41 mm model. The 352 × 430 panel has two controls on 
 
 ### iPhone and iPad bridges
 
-On boot, the launcher installs the upstream `idroid-dns` daemon and runs `fwprep job` to register it. It handles IPv4 lookups from iOS apps through the host resolver. Existing prepared systems get the bridge on their next boot.
+On boot, the launcher installs the upstream `idroid-daemon` daemon and runs `fwprep job` to register it. It handles IPA installation and IPv4 lookups from iOS apps through the host resolver. Existing prepared systems get the bridge on their next boot.
 
 The guest uses a virtual USB Ethernet interface over Sailfish's active network. The panel forwards battery readings from MCE and the Linux power supply, the active ringer profile from `profiled`, and available accelerometer, gyroscope, magnetometer, and orientation samples from QtSensors. It sets the guest time zone to the Sailfish time zone at boot.
 
@@ -27,7 +27,7 @@ On devices with `droidcamsrc`, the panel exposes the available rear and front ca
 
 While the panel is active, the guest can receive satellite fixes from Sailfish's Qt Positioning service. iOS treats the feed as an external GNSS receiver and applies its usual location settings and app permissions.
 
-The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid v0.12.0 APK at `84de5983`. Sailfish requires ARM64 LSE atomics and Linux 4.9 or newer. CPUs advertising PACA also need working PAC key controls. Linux 4.9 through 4.18 is experimental. See [upstream requirements](../README.md#requirements) for Android. Devices with an Android adaptation use its Android Vulkan libraries. The same RPM includes a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
+The RPM builds `ikernel` and `tools/fwprep` for Linux arm64 from this source tree. It stages the Vulkan renderer and phone and watch Metal bundles from the verified iDroid v0.13.0 APK at `4303b0f1`. Sailfish requires ARM64 LSE atomics and Linux 4.9 or newer. CPUs advertising PACA also need working PAC key controls. Linux 4.9 through 4.18 is experimental. See [upstream requirements](../README.md#requirements) for Android. Devices with an Android adaptation use its Android Vulkan libraries. The same RPM includes a private glibc Vulkan loader, Turnip driver and native GPU host. On this backend, Auto uses Metal for applications with CPU system compositing and copied panel frames. Full Metal system compositing is still experimental; native Wayland GPU buffer presentation is not implemented.
 
 While iOS is running, expand the floating menu and tap **IPA**. The native Sailfish file picker works like **Import IPSW**. Choose a storage location and select an unencrypted ARM64 `.ipa` file. The app is queued for the current system and processed by the running guest installer. Cancel to return to iOS, or follow the installation status after selecting a file. Registration does not guarantee that the app will launch.
 

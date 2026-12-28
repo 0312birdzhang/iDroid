@@ -46,7 +46,11 @@ class TestPlan(unittest.TestCase):
 
     def test_changed_sources_select_host_python_alongside_other_checks(self):
         for path, expected in (
+            ('app/jni/display.c', ('android',)),
+            ('app/src/dev/idroid/panel/BluetoothHandoff.java', ('android',)),
+            ('app/src/dev/idroid/panel/BootWait.java', ('android',)),
             ('app/src/dev/idroid/panel/Gpu.java', ('android',)),
+            ('app/src/dev/idroid/panel/LocalSocketInput.java', ('android',)),
             ('app/src/dev/idroid/panel/NetworkLink.java', ('android',)),
             ('app/src/dev/idroid/panel/PanelView.java', ('android',)),
             ('fw/isa_census.py', ()),
@@ -68,7 +72,7 @@ class TestPlan(unittest.TestCase):
         actual = self.gates('guest/installer/adhoc_sign.h')
         for gate in ('guest', 'bench', 'host'):
             self.assertEqual(actual[gate], 'true')
-        other = self.gates('guest/installer/pkg_spawn.h')
+        other = self.gates('guest/installer/jb_sync.h')
         self.assertEqual(other['bench'], 'false')
 
     def test_a_docker_script_selects_the_bash_32_check(self):

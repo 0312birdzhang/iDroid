@@ -86,7 +86,7 @@ final class Gpu {
         }
 
         static DriverMode current(Context c) {
-            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
+            String saved = WatchSettings.string(c, PREF, AUTO.name());
             try { return valueOf(saved); }
             catch (IllegalArgumentException e) { return AUTO; }
         }
@@ -132,7 +132,7 @@ final class Gpu {
         }
 
         static TurnipMode current(Context c) {
-            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, SAFE.name());
+            String saved = WatchSettings.string(c, PREF, SAFE.name());
             try { return valueOf(saved); }
             catch (IllegalArgumentException e) { return SAFE; }
         }
@@ -169,7 +169,7 @@ final class Gpu {
     private static final String CPU_PREF = "cpu_rendering";
 
     static boolean cpuChosen(Context c) {
-        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(CPU_PREF, false);
+        return WatchSettings.flag(c, CPU_PREF, false);
     }
 
     static void chooseCpu(Context c, boolean on) {
@@ -188,28 +188,32 @@ final class Gpu {
         return cpuChosen(c) || new File(home, "no-gpu").exists();
     }
 
+    static final class Launch {
+        static final Launch NONE = new Launch(null, Collections.emptyList());
+        final Process displayHost;  // null if the CPU still draws the screen
+        final List<String> options;
+
+        Launch(Process displayHost, List<String> options) {
+            this.displayHost = displayHost;
+            this.options = options;
+        }
+    }
+
     /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
      * where there is no host to start. See attempts() for driver and compositor selection.
      * `lighter`: the iPhone's picture where the CPU draws it (Probe.cpuRendering), the one a
      * host for the wallpapers alone is told of.
-     */
-    static List<String> start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter, boolean enableCamera) {
-        return start(c, home, display, lighter, enableCamera, null);
-    }
-
-    /**
-     * Same as {@link #start(Context, File, PhoneDisplay, PhoneDisplay, boolean)}, running {@code beforeOptions}
-     * (if non-null) before selecting the panel mode when it comes from the guest identity file
+     * Runs beforeOptions (if non-null) before selecting the panel mode when it comes from the guest identity file
      * (iPad), and otherwise after gpu-host is listening and before inspecting root state
      * (wallpaper cache and camera provider) so guest preparation can overlap Vulkan startup.
      */
-    static List<String> start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter,
+    static Launch start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter,
             boolean enableCamera, Runnable beforeOptions) {
-        if (!supportsHost()) return Collections.emptyList();
+        if (!supportsHost()) return Launch.NONE;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
-        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
+        if (!host.exists() || new File(home, "no-gpu").exists()) return Launch.NONE;
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
@@ -218,11 +222,11 @@ final class Gpu {
             File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
             String bundleAsset = device == Device.WATCH ? WATCH_BUNDLE : device == Device.MAC ? MAC_BUNDLE : BUNDLE;
             if (device.tvos()) {
-                if (!installTvBundle(c, new File(dir, "watch.bundle"), bundleDst)) return Collections.emptyList();
+                if (!installTvBundle(c, new File(dir, "watch.bundle"), bundleDst)) return Launch.NONE;
             } else if (!installBundle(c, bundleAsset, bundleDst)) {
                 boolean hasMacBundle = device == Device.MAC
                         && new File(bundleDst, "Contents/MacOS/reims-graphics").exists();
-                if (!hasMacBundle) return Collections.emptyList();
+                if (!hasMacBundle) return Launch.NONE;
             }
             invalidateStaleCache(c, dir, host, bundleDst);
             // Inspect the previous boot's log before clearing it (preferTurnip).
@@ -281,10 +285,11 @@ final class Gpu {
                         }
                     }
                     if (a.probe == Probe.SERVICES)
-                        return serviceOptions(home, socket, true, device == Device.PHONE && enableCamera);
+                        return new Launch(null, serviceOptions(home, socket, true,
+                                device == Device.PHONE && enableCamera));
                     List<String> o = options(c, home, socket, device, a, enableCamera);
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
-                    return o;
+                    return new Launch(probe == Probe.APPS ? null : p, o);
                 }
                 if (p.isAlive()) timedOut = true;
                 boolean ended = end(p);
@@ -296,7 +301,7 @@ final class Gpu {
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "GPU host startup failed", e);
         }
-        return Collections.emptyList();
+        return Launch.NONE;
     }
 
     static boolean needsIdentityPanel(Device device, PhoneDisplay display) {
@@ -728,6 +733,7 @@ final class Gpu {
                 .directory(dir)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+        if (WatchActivity.companion) b.environment().put("IDROID_COMPANION_DISPLAY", "1");
         b.environment().put("HOME", dir.getPath());
         b.environment().put("XDG_CACHE_HOME", new File(dir, ".cache").getPath());
         b.environment().put("MESA_SHADER_CACHE_DIR", mesaCache.getPath());
@@ -862,9 +868,8 @@ final class Gpu {
         }
 
         static RefreshMode current(Context c) {
-            android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
-            String saved = prefs.getString(PREF, null);
-            if (saved == null) return prefs.getBoolean(LEGACY_CAP_60, false) ? HZ60 : AUTO;
+            String saved = WatchSettings.string(c, PREF, null);
+            if (saved == null) return WatchSettings.flag(c, LEGACY_CAP_60, false) ? HZ60 : AUTO;
             try { return valueOf(saved); }
             catch (IllegalArgumentException e) { return AUTO; }
         }
@@ -1007,8 +1012,9 @@ final class Gpu {
     private static boolean installTvBundle(Context c, File watch, File to) throws IOException, InterruptedException {
         if (!installBundle(c, WATCH_BUNDLE, watch)) return false;
         File output = new File(watch.getParentFile(), "tv-graphics.log");
-        Process p = new ProcessBuilder(c.getApplicationInfo().nativeLibraryDir + "/libfwprep.so", "tv-graphics",
-                watch.getPath(), to.getPath())
+        Process p = new ProcessBuilder(Pin.wrap(
+                c.getApplicationInfo().nativeLibraryDir + "/libfwprep.so", "tv-graphics",
+                watch.getPath(), to.getPath()))
                 .redirectErrorStream(true)
                 .redirectOutput(output)
                 .start();
