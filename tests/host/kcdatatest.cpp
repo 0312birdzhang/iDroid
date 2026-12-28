@@ -87,6 +87,7 @@ bool dyld_info_of_pid(int, uint64_t*, uint64_t*) { return false; }
 }  // namespace proc
 namespace trap {
 int32_t audit_auid_of(int32_t) { return -1; }
+uint32_t received_persona(uint32_t sent) { return sent; }
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (n) memcpy(dst, reinterpret_cast<const void*>(src), n);
   return true;
