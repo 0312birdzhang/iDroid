@@ -22,6 +22,8 @@ BuildRequires: qt5-qmake
 Requires:   systemd
 Requires:   sailfishsilica-qt5
 Requires:   qml(Nemo.KeepAlive)
+Requires:   qml(Amber.Mpris)
+Requires:   /usr/bin/pacat
 Requires:   qml(Sailfish.Pickers)
 Requires:   qml(Qt.labs.folderlistmodel)
 Requires:   qt5-plugin-position-geoclue
@@ -63,6 +65,9 @@ for lib in status-bar map-snapshot camera-zoom sensors; do
     install -m644 "build/sailfish-gpu/idroid-$lib.dylib" %{buildroot}%{_datadir}/%{name}/guest/
 done
 install -D -m644 build/sailfish-gpu/ISP.mediacapture %{buildroot}%{_datadir}/%{name}/guest/ISP.mediacapture
+for part in Info.plist iDroidAudio; do
+    install -D -m644 "build/sailfish-gpu/iDroidAudio.driver/$part" "%{buildroot}%{_datadir}/%{name}/guest/iDroidAudio.driver/$part"
+done
 install -D -m644 build/guest-location/idroid-gps.dylib %{buildroot}%{_datadir}/%{name}/guest/idroid-gps.dylib
 chmod 644 %{buildroot}%{_datadir}/applications/%{name}.desktop \
     %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/%{name}.png \
@@ -122,6 +127,7 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %changelog
 * Tue Dec 29 2026 iFish - 0.13.0-2
 - Install the phone layout, camera, Maps and Core Motion components from v0.13.0.
+- Add adaptive display, refresh rate, Dynamic Island, lock screen, signal and audio options.
 
 * Mon Dec 28 2026 iFish - 0.13.0-1
 - Merge upstream v0.13.0 (4303b0f1) and ship its GPU runtime and unified guest daemon.

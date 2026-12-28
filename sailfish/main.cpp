@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "camera-link.h"
+#include "audio-link.h"
 #include "wlan-link.h"
 #include "radio-link.h"
 #include "direct-display.h"
@@ -222,24 +223,31 @@ QString runFwprep(const QStringList& arguments, int timeout = 10000) {
     return {};
 }
 
-QString prepareDaemon(const QString& root, const QString& source) {
+QString prepareDaemon(const QString& root, const QString& source, const QString& subdir = QStringLiteral("usr/libexec")) {
     const QString canonicalRoot = QDir(root).canonicalPath();
-    const QDir libexec(QDir(root).filePath(QStringLiteral("usr/libexec")));
-    if (canonicalRoot.isEmpty() || !libexec.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
-        return QStringLiteral("Cannot find usr/libexec in the guest root");
+    if (canonicalRoot.isEmpty()) return QStringLiteral("Missing guest root");
+    QDir libexec(canonicalRoot);
+    for (const QString& component : subdir.split('/')) {
+        if (component.isEmpty() || component == "." || component == ".." ||
+            (!libexec.exists(component) && !libexec.mkdir(component)) || !libexec.cd(component) ||
+            !libexec.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
+            return QStringLiteral("Cannot prepare guest directory %1").arg(subdir);
+    }
 
     const QString destination = libexec.filePath(QFileInfo(source).fileName());
     if (QFileInfo(destination).isSymLink()) return QStringLiteral("Unexpected daemon link");
-    if (!QFileInfo(destination).isExecutable() || !sameFileContents(source, destination)) {
+    const bool executable = !source.endsWith(".plist");
+    if (QFileInfo(destination).isExecutable() != executable || !sameFileContents(source, destination)) {
         QFile input(source);
         if (!input.open(QIODevice::ReadOnly)) return input.errorString();
         const QByteArray bytes = input.readAll();
         if (bytes.isEmpty() || input.error() != QFile::NoError)
             return QStringLiteral("Cannot read %1").arg(source);
         QSaveFile output(destination);
+        auto mode = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther;
+        if (executable) mode |= QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther;
         if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()
-            || !output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
-                | QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther)
+            || !output.setPermissions(mode)
             || !output.commit())
             return output.errorString();
     }
@@ -297,6 +305,10 @@ public:
             packet({keyMagic, 0x0c, 0x40, 0, 0});
         });
         connect(&homeOverlay, &HomeOverlay::swipeRequested, this, &PanelWindow::swipe);
+        connect(&homeOverlay, &HomeOverlay::mediaKey, this, [this](int usage) {
+            packet({keyMagic, 0x0c, quint32(usage), 1, 0});
+            packet({keyMagic, 0x0c, quint32(usage), 0, 0});
+        });
         if (collectStats || traceCopy) statsClock.start();
         sdl.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         connect(&sdl, &QProcess::readyReadStandardOutput, this, &PanelWindow::readSdl);
@@ -338,6 +350,7 @@ public:
         connect(&hardware, &HostHardware::displayAwake, this, [this](bool awake) {
             if (!phone || displayAwake == awake) return;
             displayAwake = awake;
+            updateLocationActivity();
             if (lockEnabled) lockFocus.start();
             qInfo("Host display awake=%d", int(awake));
             if (!awake) releaseContacts();
@@ -394,6 +407,7 @@ public:
         socket.abort();
         stopSdl();
         renderer = Renderer::Stopped;
+        audio.stop();
         hardware.stop();
         stopProcess(location, 500);
         gpuProbe.stop();
@@ -457,6 +471,15 @@ public:
         }
         // On iOS and iPadOS the unified daemon owns both DNS and IPA installation.
         const QString daemonError = watch ? QString() : prepareDaemon(root, guestDaemon);
+        if (!watch) {
+            const QString driver = QStringLiteral("iDroidAudio.driver/");
+            const QDir source = QFileInfo(guestDaemon).dir();
+            for (const char* name : {"iDroidAudio", "Info.plist"}) {
+                const QString error = prepareDaemon(root, source.filePath(driver + QString::fromLatin1(name)),
+                    QStringLiteral("Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
+                if (!error.isEmpty()) { qWarning() << "Guest audio driver" << error; break; }
+            }
+        }
         if (phone) {
             const QDir source = QFileInfo(guestDaemon).dir();
             for (const char* module : {"status-bar", "map-snapshot", "camera-zoom", "sensors"}) {
@@ -817,6 +840,7 @@ private:
     }
 
     void updateLocationActivity() {
+        audio.foreground(displayAwake && (useSdl ? sdlActive : isActive() && isExposed()));
         if (location.state() != QProcess::Running) return;
         const bool active = displayAwake && panelOn && (useSdl ? sdlActive : isActive() && isExposed())
             && socket.state() == QAbstractSocket::ConnectedState;
@@ -835,7 +859,7 @@ private:
             if (island != "off") arguments << "--dynamic-island" << island;
         }
         if (phone && qgetenv("IDROID_HOME_CORES") == "1") arguments << "--home-cores";
-        QString batteryPath;
+        QString batteryPath, speakerPath;
         if (runtimeDirectory && runtimeDirectory->isValid()) {
             if (useSdl && qgetenv("IDROID_PANEL_SHM") != "0") {
                 panelSocket = QDir(runtimeDirectory->path()).filePath(QStringLiteral("panel.sock"));
@@ -843,6 +867,10 @@ private:
             }
             batteryPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("battery.sock"));
             arguments << QStringLiteral("--battery-socket") << batteryPath;
+            if (!watch) {
+                speakerPath = QDir(runtimeDirectory->path()).filePath(QStringLiteral("audio.sock"));
+                arguments << "--audio-socket" << speakerPath;
+            }
         }
         if (renderer == Renderer::Gpu) {
             arguments << QStringLiteral("--gpu") << gpuSocket;
@@ -892,8 +920,12 @@ private:
         guest.setWorkingDirectory(firmware);
         guest.setProcessChannelMode(QProcess::MergedChannels);
         guest.setStandardOutputFile(log);
-        auto boot = [this, arguments, batteryPath] {
+        auto boot = [this, arguments, batteryPath, speakerPath] {
             guest.start(kernel, arguments, QIODevice::ReadOnly);
+            const bool background = !watch && QSettings().value("audio/background", false).toBool();
+            if (background) connect(&audio, &AudioLink::playingChanged, &homeOverlay, &HomeOverlay::setPlaying, Qt::UniqueConnection);
+            audio.start(speakerPath, background);
+            updateLocationActivity();
             hardware.start(batteryPath, watch, phone && QSettings().value("hardware/cellular", false).toBool());
             requestUpdate();
         };
@@ -902,6 +934,7 @@ private:
     }
 
     void fail(const QString& message) {
+        audio.stop();
         homeOverlay.setEnabled(false);
         stopSdl();
         showFullScreen();
@@ -1273,6 +1306,7 @@ private:
     QString cameraSocket;
     QString locationSocket;
     HostHardware hardware;
+    AudioLink audio;
     QProcess location;
     bool locationActive = false;
     RadioLink radio;
@@ -1389,6 +1423,8 @@ int main(int argc, char* argv[]) {
         const QString directory = setup.firmwareDirectory();
         const QString installed = setup.selectedSystem();
         if (installed.isEmpty()) return false;
+        if (!setup.isWatch() && setupView.rootObject())
+            QSettings().setValue("audio/background", setupView.rootObject()->property("backgroundAudio"));
         if (setup.selectedDevice() != FirmwareSetup::Phone) {
             qunsetenv("IDROID_IAP_IN");
         } else if (setupView.rootObject()) {
@@ -1446,6 +1482,10 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("islandDefault", qMax(0, islandModes.indexOf(QSettings().value("display/island", "off").toString())));
     context->setContextProperty("immersiveDefault", QSettings().value("display/immersive", false).toBool());
     context->setContextProperty("mobileDefault", QSettings().value("hardware/cellular", false).toBool());
+    context->setContextProperty("backgroundDefault", QSettings().value("audio/background", false).toBool());
+    context->setContextProperty("backgroundTitle", localized("Play in the background", "后台播放"));
+    context->setContextProperty("backgroundHint", localized("Continue playing iOS audio in the background and use Sailfish media controls.",
+        "切到后台后继续播放 iOS 音频，并启用 Sailfish 媒体控制。"));
     context->setContextProperty("lockDefault", QSettings().value("display/lock", false).toBool());
     context->setContextProperty("lockTitle", localized("iOS Lock Screen", "iOS 锁定屏幕"));
     context->setContextProperty("lockHint", localized("Show the iOS Lock Screen after leaving iFish or turning off the display. Only Sailfish checks your passcode.",

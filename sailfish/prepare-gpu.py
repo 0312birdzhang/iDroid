@@ -42,6 +42,9 @@ def main():
                      "idroid-camera-zoom.dylib", "idroid-sensors.dylib"):
             files[name] = apk.read("assets/daemons/" + name)
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")
+        for name in ("Info.plist", "iDroidAudio"):
+            path = f"iDroidAudio.driver/{name}"
+            files[path] = apk.read("assets/audio/" + path)
         for name in ("reims-graphics", "Info.plist", "wire-version-3", "_CodeSignature/CodeResources"):
             path = f"{bundle}/{name}"
             files[path] = apk.read("assets/gpu/" + path)

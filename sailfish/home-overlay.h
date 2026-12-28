@@ -30,8 +30,10 @@ public:
     Q_INVOKABLE void openIpaPicker();
     Q_INVOKABLE void closeIpaPicker();
     void setIpaRoot(const QString& root);
+    void setPlaying(bool playing);
 
 signals:
+    void mediaKey(int usage);
     void homeRequested();
     void swipeRequested(const QString& action);
     void networkChanged(const QString& description);

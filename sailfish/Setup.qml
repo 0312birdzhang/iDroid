@@ -14,6 +14,7 @@ ApplicationWindow {
     property bool immersive: immersiveDefault
     property bool mobileSignal: mobileDefault
     property bool lockGuest: lockDefault
+    property bool backgroundAudio: backgroundDefault
     property bool sdlDisplay: sdlDefault
     property bool carPlayEnabled: carPlayDefault
     visible: true
@@ -170,6 +171,16 @@ ApplicationWindow {
                         checked: window.lockGuest
                         automaticCheck: false
                         onClicked: window.lockGuest = !window.lockGuest
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice !== 2 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        text: backgroundTitle
+                        description: backgroundHint
+                        checked: window.backgroundAudio
+                        automaticCheck: false
+                        onClicked: window.backgroundAudio = !window.backgroundAudio
                     }
 
                     ProgressBar {

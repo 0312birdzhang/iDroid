@@ -5,6 +5,13 @@ import Nemo.KeepAlive 1.2
 
 Item {
     id: root
+    Loader {
+        id: mediaControls
+        active: false
+        source: "GuestPlayer.qml"
+        property bool playing: guestPlaying
+        onPlayingChanged: if (playing) active = true
+    }
     property real positionX: Math.max(0, Math.min(1, savedHomeX))
     property real positionY: Math.max(0, Math.min(1, savedHomeY))
     property bool expanded: false

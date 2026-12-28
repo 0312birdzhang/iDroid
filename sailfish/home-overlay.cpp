@@ -40,6 +40,7 @@ HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
         localized("Install IPA", "安装 IPA"));
     view.rootContext()->setContextProperty(QStringLiteral("ipaAvailable"), false);
     view.rootContext()->setContextProperty("overlayVisible", false);
+    view.rootContext()->setContextProperty("guestPlaying", false);
     connect(&view, &QWindow::visibleChanged, this, [this](bool visible) {
         view.rootContext()->setContextProperty("overlayVisible", visible);
     });
@@ -52,6 +53,10 @@ HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
 }
 
 HomeOverlay::~HomeOverlay() { delete ipaPickerView; }
+
+void HomeOverlay::setPlaying(bool playing) {
+    view.rootContext()->setContextProperty("guestPlaying", playing);
+}
 
 void HomeOverlay::setEnabled(bool value) {
     enabled = value;
