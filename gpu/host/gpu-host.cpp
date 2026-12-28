@@ -76,6 +76,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -317,6 +318,7 @@ static uint64_t record_now_ns() {
 }
 
 constexpr uint64_t kProducer = offsetof(RgfxRingHeader, producer);
+constexpr uint64_t kCompletedSeqno = offsetof(RgfxRingHeader, completed_seqno);
 constexpr uint64_t kConsumer = offsetof(RgfxRingHeader, consumer);
 constexpr uint64_t kConsumerIdle = offsetof(RgfxRingHeader, consumer_idle);
 constexpr uint64_t kArmed = offsetof(RgfxRingHeader, armed);
@@ -347,7 +349,9 @@ bool peer_gone(int fd) {
 struct Queue {
   RgfxQueueCreate create;
   uint64_t last_producer = 0;  // the completion ring's producer at the last look
-  uint64_t completed = 0;      // the last command buffer its completion ring says is complete
+  uint64_t completed = 0;      // every command buffer up to this one is complete
+  std::set<uint64_t> ahead;    // those past it that finished alone: a failure can come ahead of
+                               // earlier buffers that still run, and says nothing of them
   uint64_t posted_seen = 0;    // -v: the submission ring's producer at the last look (0: none yet)
 };
 
@@ -1411,8 +1415,8 @@ class Host {
             uint64_t producer = load64(complete + kProducer);
             if (g_verbose) note_posted(*c, q);
             if (producer == q.last_producer) continue;
-            const bool moved = note_completed(*c, q, complete, producer, &deferred_logs);
-            if (moved) queue_waiters_.completed(q.create.obj_id, q.completed);
+            const uint64_t moved = note_completed(*c, q, complete, producer, &deferred_logs);
+            if (moved) queue_waiters_.completed(q.create.obj_id, moved);
             q.last_producer = producer;
             if (producer != load64(complete + kConsumer)) {
               c->wakes++;
@@ -2858,8 +2862,21 @@ class Host {
       }
       case kRgfxAccelMethodSurfaceRetire: {
         if (n_in != 2) return kIOReturnBadArgument;
+        // The guest took the completion of buffer in[1]. Where it was awake the device raised no
+        // interrupt for it, so the service thread may not have seen it: the locks waiting for the
+        // write go on here. The buffers before it are complete as far as the ring says.
+        uint64_t through = in[1];  // of a queue that is gone, whose buffers nothing waits for
+        {
+          std::lock_guard<std::mutex> hold(lock_);
+          for (Queue& q : c.queues) {
+            if (q.create.obj_id != in[0]) continue;
+            finished(q, load64(region_ + q.create.complete_offset + kCompletedSeqno), in[1]);
+            through = q.completed;
+            queue_waiters_.completed(in[0], std::max(through, in[1]));
+          }
+        }
         std::lock_guard<std::mutex> hold(surface_lock_);
-        surface_writes_.retire(in[0], in[1]);
+        surface_writes_.retire(in[0], through, in[1]);
         // Keep current lifetime/disconnect progress wakes separate from writer targeting.
         if (surface_retire_waiters_) surface_changed_.notify_all();
         return kIOReturnSuccess;
@@ -3208,11 +3225,24 @@ class Host {
     kinds_[obj_id] = memoryless ? static_cast<char>(toupper(kind)) : kind;
   }
 
-  bool note_completed(Client& c, Queue& q, volatile uint8_t* complete, uint64_t producer,
-                      std::vector<std::string>* deferred_logs) {
+  // Buffer `seqno` of the queue finished, and every one up to `through` (lock_ held). Whether
+  // that was news.
+  static bool finished(Queue& q, uint64_t through, uint64_t seqno) {
+    const uint64_t was = q.completed;
+    q.completed = std::max(was, through);
+    q.ahead.erase(q.ahead.begin(), q.ahead.upper_bound(q.completed));
+    const bool alone = seqno > q.completed && q.ahead.insert(seqno).second;
+    if (q.ahead.size() > kAheadMost) q.ahead.erase(q.ahead.begin());
+    return alone || q.completed != was;
+  }
+  static constexpr size_t kAheadMost = 1024;  // (a queue whose every buffer fails)
+
+  // The highest of the buffers whose completion is new, 0 where none is.
+  uint64_t note_completed(Client& c, Queue& q, volatile uint8_t* complete, uint64_t producer,
+                          std::vector<std::string>* deferred_logs) {
     const uint64_t data = q.create.complete_data_size;
-    if (!data || producer - q.last_producer > data) return false;  // (overrun: nothing to read whole)
-    bool moved = false;
+    if (!data || producer - q.last_producer > data) return 0;  // (overrun: nothing to read whole)
+    uint64_t moved = 0;
     for (uint64_t at = q.last_producer; at + 8 <= producer;) {
       uint32_t words[2];
       memcpy(words, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof words);
@@ -3228,10 +3258,11 @@ class Host {
       if (words[0] == RGFX_EVT_CB_COMPLETE && words[1] >= sizeof(RgfxMsgHeader)) {
         RgfxMsgHeader h;
         memcpy(&h, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof h);
-        if (h.seqno > q.completed) {
-          q.completed = h.seqno;
-          moved = true;
-        }
+        uint32_t status = 0;
+        if (words[1] >= sizeof(RgfxCbComplete))
+          memcpy(&status, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data) +
+                              offsetof(RgfxCbComplete, status), sizeof status);
+        if (finished(q, status == RGFX_CB_OK ? h.seqno : 0, h.seqno)) moved = std::max(moved, h.seqno);
         RgfxCbComplete done;
         if (g_verbose && words[1] >= sizeof done) {
           memcpy(&done, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof done);
@@ -3584,16 +3615,29 @@ class Host {
   }
 
   // Whether the buffer `seqno` of queue `queue` still runs (lock_ held): not where the queue
-  // is gone.
+  // is gone. The device writes the ring's completed_seqno before the buffer's record, and raises
+  // no interrupt where the guest is awake, so the ring may tell before the service thread has looked.
   bool still_runs(uint64_t queue, uint64_t seqno) {
+    const Queue* q = queue_of(queue);
+    return q && completed_through(*q) < seqno && !q->ahead.count(seqno);
+  }
+  // Whether the buffer finished alone: one before it may still run (lock_ held).
+  bool finished_alone(uint64_t queue, uint64_t seqno) {
+    const Queue* q = queue_of(queue);
+    return q && completed_through(*q) < seqno;
+  }
+  uint64_t completed_through(const Queue& q) const {
+    return std::max(q.completed, load64(region_ + q.create.complete_offset + kCompletedSeqno));
+  }
+  const Queue* queue_of(uint64_t queue) const {
     // QueueCreate admits only IDs in the owning context's range.
     const uint64_t context = queue >> RGFX_CONTEXT_OBJ_ID_SHIFT;
     for (auto& [id, c] : clients_) {
       if (c->context != context) continue;
       for (const Queue& q : c->queues)
-        if (q.create.obj_id == queue) return q.completed < seqno;
+        if (q.create.obj_id == queue) return &q;
     }
-    return false;
+    return nullptr;
   }
 
   // A read-only IOSurface view can reach the compositor before another context's
@@ -3616,7 +3660,8 @@ class Host {
     auto next_check = start + kPeerCheck;
     for (;;) {
       if (c.closed) return false;
-      auto pending = targets.pending([&](uint64_t queue, uint64_t seq) { return still_runs(queue, seq); });
+      auto pending = targets.pending([&](uint64_t queue, uint64_t seq) { return still_runs(queue, seq); },
+                                     [&](uint64_t queue, uint64_t seq) { return finished_alone(queue, seq); });
       if (!pending || std::chrono::steady_clock::now() >= deadline) {
         if (pending) VERBOSE("surface %u: a read view still has pending writes after 500 ms", surface);
         // Completion can beat detach and the periodic peer check. Honor the
@@ -4268,7 +4313,8 @@ class Host {
       auto next_qcheck = std::chrono::steady_clock::now() + kQueuePeerCheck;
       std::unique_lock<std::mutex> queues(lock_);
       while (result == kIOReturnSuccess) {
-        auto pending = targets.pending([&](uint64_t queue, uint64_t seq) { return still_runs(queue, seq); });
+        auto pending = targets.pending([&](uint64_t queue, uint64_t seq) { return still_runs(queue, seq); },
+                                       [&](uint64_t queue, uint64_t seq) { return finished_alone(queue, seq); });
         if (!pending) break;
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) {
