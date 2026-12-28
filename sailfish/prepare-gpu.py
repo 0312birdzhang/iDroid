@@ -39,7 +39,7 @@ def main():
         files["licenses/android-notices.txt"] = apk.read("assets/NOTICES.txt")
         files["turnip/vulkan.adreno.so"] = apk.read("lib/arm64-v8a/libvulkan_freedreno.so")
         for name in ("idroid-daemon", "idroid-status-bar.dylib", "idroid-map-snapshot.dylib",
-                     "idroid-camera-zoom.dylib", "idroid-sensors.dylib"):
+                     "idroid-camera-zoom.dylib", "idroid-sensors.dylib", "idroid-airdrop.dylib"):
             files[name] = apk.read("assets/daemons/" + name)
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")
         for name in ("Info.plist", "iDroidAudio"):

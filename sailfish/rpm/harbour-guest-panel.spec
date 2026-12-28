@@ -22,6 +22,7 @@ BuildRequires: qt5-qmake
 Requires:   systemd
 Requires:   sailfishsilica-qt5
 Requires:   qml(Nemo.KeepAlive)
+Requires:   qml(Nemo.DBus)
 Requires:   qml(Amber.Mpris)
 Requires:   /usr/bin/pacat
 Requires:   qml(Sailfish.Pickers)
@@ -61,7 +62,7 @@ install -D -m755 display-relay %{buildroot}%{_libexecdir}/%{name}/display-relay
 install -D -m755 build/sailfish-gpu/fwprep %{buildroot}%{_libexecdir}/%{name}/fwprep
 install -D -m755 build/sailfish-kernel/ikernel %{buildroot}%{_libexecdir}/%{name}/ikernel
 install -D -m644 build/sailfish-gpu/idroid-daemon %{buildroot}%{_datadir}/%{name}/guest/idroid-daemon
-for lib in status-bar map-snapshot camera-zoom sensors; do
+for lib in status-bar map-snapshot camera-zoom sensors airdrop; do
     install -m644 "build/sailfish-gpu/idroid-$lib.dylib" %{buildroot}%{_datadir}/%{name}/guest/
 done
 install -D -m644 build/sailfish-gpu/ISP.mediacapture %{buildroot}%{_datadir}/%{name}/guest/ISP.mediacapture
@@ -127,6 +128,7 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %changelog
 * Tue Dec 29 2026 iFish - 0.13.0-3
 - Feed the upstream Wi-Fi control link from ConnMan for the experimental CarPlay boot.
+- Open a Quick Share recipient picker for guest AirDrop exports when sfos-quickshare is installed.
 
 * Tue Dec 29 2026 iFish - 0.13.0-2
 - Install the phone layout, camera, Maps and Core Motion components from v0.13.0.

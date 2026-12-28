@@ -2,6 +2,7 @@
 
 #include "camera-link.h"
 #include "audio-link.h"
+#include "airdrop-link.h"
 #include "wlan-link.h"
 #include "radio-link.h"
 #include "direct-display.h"
@@ -523,6 +524,12 @@ public:
             prepareCamera();
             prepareLocation(daemonError.isEmpty() && jobError.isEmpty() && qgetenv("IDROID_GPS_NMEA") != "1");
         }
+        if (phone && QFileInfo::exists("/usr/share/dbus-1/services/org.sailfishos.QuickShare.service") &&
+            airDrop.start(root, cache.path())) {
+            const auto module = QFileInfo(guestDaemon).dir().filePath("idroid-airdrop.dylib");
+            const auto error = prepareDaemon(root, module);
+            if (!error.isEmpty()) qWarning() << "Quick Share adapter" << error;
+        }
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
             fail(localized("Could not allocate a local display port.", "无法分配本地显示端口。"));
@@ -851,6 +858,7 @@ private:
         const bool active = displayAwake && panelOn && (useSdl ? sdlActive : isActive() && isExposed())
             && socket.state() == QAbstractSocket::ConnectedState;
         hardware.setCaptureActive(active);
+        airDrop.setActive(active);
         if (location.state() != QProcess::Running) return;
         const int level = LocationReport::demand(active, locationSocket.isEmpty() ? locationDemand : 2u);
         if (level != locationLevel) {
@@ -1327,6 +1335,7 @@ private:
     QString locationSocket;
     HostHardware hardware;
     AudioLink audio;
+    AirDropLink airDrop;
     QProcess location;
     quint32 locationDemand = 0;
     int locationLevel = 0;
