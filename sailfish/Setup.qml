@@ -9,6 +9,9 @@ ApplicationWindow {
     id: window
     property bool fastDisplay: fastDefault
     property bool lowerResolution: lowerDefault
+    property int widthIndex: widthDefault
+    property int islandIndex: islandDefault
+    property bool immersive: immersiveDefault
     property bool sdlDisplay: sdlDefault
     property bool carPlayEnabled: carPlayDefault
     visible: true
@@ -86,6 +89,43 @@ ApplicationWindow {
                         checked: window.fastDisplay
                         automaticCheck: false
                         onClicked: window.fastDisplay = !window.fastDisplay
+                    }
+
+                    ComboBox {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        label: widthTitle
+                        currentIndex: window.widthIndex
+                        menu: ContextMenu {
+                            MenuItem { text: "iPhone 14 · 390 × 844 pt"; onClicked: window.widthIndex = 0 }
+                            MenuItem { text: automaticLabel; onClicked: window.widthIndex = 1 }
+                            Repeater {
+                                model: [320, 346, 360, 390, 406, 460, 520]
+                                MenuItem { text: modelData + " pt"; onClicked: window.widthIndex = index + 2 }
+                            }
+                        }
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported && window.widthIndex !== 0
+                        enabled: !firmwareSetup.busy
+                        text: immersiveTitle
+                        description: immersiveHint
+                        checked: window.immersive
+                        automaticCheck: false
+                        onClicked: window.immersive = !window.immersive
+                    }
+
+                    ComboBox {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
+                        enabled: !firmwareSetup.busy
+                        label: islandTitle
+                        currentIndex: window.islandIndex
+                        menu: ContextMenu {
+                            MenuItem { text: islandLabels[0]; onClicked: window.islandIndex = 0 }
+                            MenuItem { text: islandLabels[1]; onClicked: window.islandIndex = 1 }
+                            MenuItem { text: islandLabels[2]; onClicked: window.islandIndex = 2 }
+                        }
                     }
 
                     TextSwitch {

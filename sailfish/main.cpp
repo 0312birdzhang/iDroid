@@ -9,6 +9,7 @@
 #include "home-overlay.h"
 #include "location-link.h"
 #include "watch-panel.h"
+#include "phone-display.h"
 
 #include <QBackingStore>
 #include <QCommandLineParser>
@@ -25,6 +26,7 @@
 #include <QSettings>
 #include <QImage>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QLockFile>
 #include <QMouseEvent>
 #include <QPainter>
@@ -82,6 +84,21 @@ enum TouchPhase : quint32 { Down, Move, Up, Cancel };
 enum class Renderer { Stopped, StartingGpu, Gpu, Cpu };
 enum class GpuAttempt { Full, Small, Adapt, Turnip };
 enum class RenderMode { Auto, GpuCopy, Cpu };
+
+const QList<int> interfaceWidths{-1, 0, 320, 346, 360, 390, 406, 460, 520};
+const QStringList islandModes{"off", "activities", "always"};
+
+QRect cameraCutout() {
+    QProcess config;
+    config.start("/usr/bin/dconf", {"read", "/desktop/sailfish/silica/cutouts"});
+    if (!config.waitForFinished(500)) return {};
+    const QJsonArray holes = QJsonDocument::fromJson(config.readAllStandardOutput()).array();
+    if (holes.size() != 1) return {};
+    const QJsonArray rect = holes.at(0).toArray();
+    if (rect.size() != 4) return {};
+    for (const auto& n : rect) if (n.toInt(-1) < 0 || n.toInt() > 16384) return {};
+    return QRect(rect.at(0).toInt(), rect.at(1).toInt(), rect.at(2).toInt(), rect.at(3).toInt());
+}
 
 const QString gpuPath = QStringLiteral("/usr/libexec/droid-hybris/system/bin/harbour-guest-panel");
 const QString nativeGpuPath = QStringLiteral("/usr/libexec/harbour-guest-panel/native-gpu");
@@ -370,8 +387,17 @@ public:
                            : QSettings().value("display/sdl", false).toBool());
         fast = phone && (qEnvironmentVariableIsSet("IDROID_60HZ") ? qgetenv("IDROID_60HZ") == "1"
                           : QSettings().value("display/fast", true).toBool());
-        reduced = phone && (qEnvironmentVariableIsSet("IDROID_2X") ? qgetenv("IDROID_2X") == "1"
-                             : QSettings().value("display/reduced", false).toBool());
+        if (phone) {
+            const QSettings settings;
+            const bool reduced = qEnvironmentVariableIsSet("IDROID_2X") ? qgetenv("IDROID_2X") == "1"
+                : settings.value("display/reduced", false).toBool();
+            const QSize pixels = screen()->size() * screen()->devicePixelRatio();
+            display = PhoneDisplay::fit(pixels, settings.value("display/points", -1).toInt(), reduced,
+                                        settings.value("display/immersive", false).toBool());
+            island = settings.value("display/island", "off").toString();
+            if (!islandModes.contains(island)) island = "off";
+            qInfo() << "iPhone display" << display.spec() << "host" << pixels << "island" << island;
+        }
         bootClock.start();
         homeOverlay.setEnabled(!watch);
         const QDir firmwareDir(installed);
@@ -411,9 +437,10 @@ public:
             }
         }
         QStringList jobArgs{QStringLiteral("job"), QStringLiteral("-root"), root};
+        if (phone) jobArgs << "-island-fill" << (island == "always" ? "yes" : "no");
         if (!watch && qgetenv("IDROID_IAP_IN") == "1") jobArgs << QStringLiteral("-carplay");
-        const QString jobError = runFwprep(jobArgs, watch ? -1 : 10000);
-        if (!jobError.isEmpty() && (watch || qgetenv("IDROID_IAP_IN") == "1")) { fail(jobError); return; }
+        const QString jobError = runFwprep(jobArgs, watch ? -1 : 60000);
+        if (!jobError.isEmpty() && (phone || watch || qgetenv("IDROID_IAP_IN") == "1")) { fail(jobError); return; }
         if (!watch) {
             if (daemonError.isEmpty() && jobError.isEmpty()) homeOverlay.setIpaRoot(root);
             else qWarning() << "Guest DNS and IPA installer unavailable" << daemonError << jobError;
@@ -557,13 +584,15 @@ private:
     }
 
     // Full Sailfish boots use --scratch, so ikernel skips its normal
-    // MobileGestalt cache invalidation. Match PhoneDisplay.refreshScale.
+    // MobileGestalt cache invalidation. Include geometry and island capability
+    // as in identity::sync_mobilegestalt_mode. Recognize earlier scale-only boots.
     bool prepareScale() {
         const QString marker = root + QStringLiteral(".sailfish-scale");
         QFile previous(marker);
-        const QByteArray scale = reduced ? "2" : "3";
-        if (!previous.exists() && !reduced) return true;
-        if (previous.open(QIODevice::ReadOnly) && previous.readAll() == scale) return true;
+        const QByteArray scale = display.spec().toLatin1() + (island == "off" ? "" : " island");
+        const QByteArray old = previous.open(QIODevice::ReadOnly) ? previous.read(96) : QByteArray();
+        if (old == scale || ((old == "3" || !previous.exists()) && scale == "1170x2532@3") ||
+            (old == "2" && scale == "780x1688@2")) return true;
         const QFileInfo cache(root + QStringLiteral("/private/var/containers/Shared/SystemGroup/"
             "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"));
         const QString base = QFileInfo(root).canonicalFilePath();
@@ -597,7 +626,7 @@ private:
         if (smallGpu) environment.insert(QStringLiteral("M2V_SMALL_FLOOR"), QStringLiteral("1"));
         QStringList arguments{QStringLiteral("-v"), QStringLiteral("--surface-ram"), QStringLiteral("256")};
         if (gpuAttempt == GpuAttempt::Adapt) arguments << QStringLiteral("--adapt");
-        if (reduced) arguments << "--mode" << "780x1688";
+        if (phone) arguments << "--mode" << display.mode();
         if (watch) arguments << QStringLiteral("--mode") << WatchPanel::mode();
         if (!displaySocket.isEmpty()) {
             environment.insert(QStringLiteral("IDROID_DISPLAY_SOCKET"), QString::fromLatin1(displaySocket));
@@ -770,7 +799,10 @@ private:
         QStringList arguments = {QStringLiteral("--root"), root, QStringLiteral("--scratch"), scratch,
                                  QStringLiteral("--panel-port"), QString::number(port),
                                  QStringLiteral("--refresh"), QString::number(fast ? 60 : 30)};
-        if (reduced) arguments << "--phone-display" << "780x1688@2";
+        if (phone) {
+            arguments << "--phone-display" << display.spec();
+            if (island != "off") arguments << "--dynamic-island" << island;
+        }
         if (phone && qgetenv("IDROID_HOME_CORES") == "1") arguments << "--home-cores";
         QString batteryPath;
         if (runtimeDirectory && runtimeDirectory->isValid()) {
@@ -799,6 +831,10 @@ private:
         }
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("IDROID_PANEL_BIND"), QStringLiteral("127.0.0.1"));
+        if (phone && !environment.contains("IDROID_CAMERA_HOLE")) {
+            const QByteArray hole = display.cameraHole(cameraCutout());
+            if (!hole.isEmpty()) environment.insert("IDROID_CAMERA_HOLE", QString::fromLatin1(hole));
+        }
         environment.insert(QStringLiteral("IDROID_NETWORK_INTERFACE"), QStringLiteral("usb-ethernet"));
         if (!cameraSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_CAMERA_SOCKET"), cameraSocket);
         if (!locationSocket.isEmpty()) environment.insert(QStringLiteral("IDROID_GPS_SOCKET"), locationSocket);
@@ -1172,7 +1208,9 @@ private:
     }
 
     const bool watch;
-    bool fast = false, reduced = false, phone = false;
+    bool fast = false, phone = false;
+    PhoneDisplay display;
+    QString island;
     WatchInput watchInput;
     HomeOverlay homeOverlay;
     QBackingStore backingStore;
@@ -1306,6 +1344,9 @@ int main(int argc, char* argv[]) {
             settings.setValue("display/sdl", setupView.rootObject()->property("sdlDisplay"));
             settings.setValue("display/fast", setupView.rootObject()->property("fastDisplay"));
             settings.setValue("display/reduced", setupView.rootObject()->property("lowerResolution"));
+            settings.setValue("display/points", interfaceWidths.value(setupView.rootObject()->property("widthIndex").toInt(), -1));
+            settings.setValue("display/island", islandModes.value(setupView.rootObject()->property("islandIndex").toInt(), "off"));
+            settings.setValue("display/immersive", setupView.rootObject()->property("immersive"));
         }
         window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
@@ -1340,7 +1381,16 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("fastTitle", localized("60 Hz refresh rate", "60 Hz 刷新率"));
     context->setContextProperty("fastHint", localized("Turn off to use 30 Hz and save power.", "关闭后使用 30 Hz，降低功耗。"));
     context->setContextProperty("lowerTitle", localized("Lower rendering resolution", "降低渲染分辨率"));
-    context->setContextProperty("lowerHint", localized("Use 780 × 1688 instead of 1170 × 2532. Keeps the same layout.", "从 1170 × 2532 降至 780 × 1688，保持界面布局。"));
+    context->setContextProperty("lowerHint", localized("Render at 2× instead of 3× to reduce GPU load.", "以 2 倍替代 3 倍渲染，降低 GPU 负载。"));
+    context->setContextProperty("widthDefault", qMax(0, interfaceWidths.indexOf(QSettings().value("display/points", -1).toInt())));
+    context->setContextProperty("islandDefault", qMax(0, islandModes.indexOf(QSettings().value("display/island", "off").toString())));
+    context->setContextProperty("immersiveDefault", QSettings().value("display/immersive", false).toBool());
+    context->setContextProperty("widthTitle", localized("Interface size", "界面尺寸"));
+    context->setContextProperty("automaticLabel", localized("Automatic", "自动"));
+    context->setContextProperty("immersiveTitle", localized("Immersive", "沉浸模式"));
+    context->setContextProperty("immersiveHint", localized("Extend the layout on screens taller than 21:9, up to 22.5:9.", "在长宽比超过 21:9 的屏幕上延伸布局，最高支持 22.5:9。"));
+    context->setContextProperty("islandTitle", localized("Dynamic Island", "灵动岛"));
+    context->setContextProperty("islandLabels", QStringList{localized("Off", "关闭"), localized("Live Activities", "实时活动"), localized("Always", "始终显示")});
     setupView.setTitle(application.applicationDisplayName());
     setupView.setResizeMode(QQuickView::SizeRootObjectToView);
     setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);
