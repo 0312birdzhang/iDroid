@@ -35,6 +35,7 @@
 #include "commpage.h"
 #include "cpu_topo.h"
 #include "darwin.h"
+#include "gpu.h"
 #include "ipc.h"
 #include "kcdata.h"
 #include "home_cores.h"
@@ -2120,7 +2121,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     // Lazily realize a cross-task mach_vm_map / mach_vm_remap published into this task.
     // A write into a write-protected CoW snapshot range: restore writability and retry.
     const bool handled = vm::write_held(faddr) || memobj::on_remote_fault(faddr) ||
-                         memobj::handle_write_fault(sig, si->si_code, pc, faddr);
+                         memobj::handle_write_fault(sig, si->si_code, pc, faddr) ||
+                         gpu::handle_pool_write_fault(sig, si->si_code, pc, faddr);
     errno = saved_errno;
     if (handled) return;
   }
