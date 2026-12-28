@@ -624,6 +624,84 @@ final class Kernel {
         Device.select(c, d);
     }
 
+    interface OfflineTask<T> {
+        T run() throws IOException, InterruptedException;
+    }
+
+    /**
+     * Stops the guest for {@code d}, verifies that no {@code libikernel.so} process remains
+     * alive under this app UID, and runs {@code task} while holding both the Kernel monitor
+     * and the WatchActivity lock so no concurrent boot or device switch can race with offline
+     * root maintenance.
+     */
+    static synchronized <T> T runOfflineMaintenance(Context c, Device d, OfflineTask<T> task)
+            throws IOException, InterruptedException {
+        final Object[] result = new Object[1];
+        final IOException[] ioErr = new IOException[1];
+        final InterruptedException[] intErr = new InterruptedException[1];
+        WatchActivity.locked(c, () -> {
+            // Only refuse repair for a pending guest IPA transaction while the guest is
+            // actually alive; a stale BootStats left by a failed boot or unexpected exit
+            // must not block recovery when the guest is no longer running.
+            final boolean running = d == Device.current(c)
+                    && ((process != null && process.isAlive()) || panelAnswers(c));
+            if (running && new InstallJobs(d.home(c)).guestBusy()) {
+                ioErr[0] = new IOException(c.getString(R.string.settings_delete_system_installing));
+                return null;
+            }
+            if (d == Device.current(c)) {
+                switchLocked(c, d);
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
+                WatchActivity.retire(c);
+                killAll(false, true);
+            }
+            if (panelAnswers(c)) {
+                ioErr[0] = new IOException(d.system + " is still running");
+                return null;
+            }
+            boolean stillAlive = true;
+            for (int i = 0; i < 30; ++i) {
+                File[] all = new File("/proc").listFiles();
+                if (all == null) {
+                    ioErr[0] = new IOException("Cannot check guest processes");
+                    return null;
+                }
+                boolean alive = false;
+                for (File f : all) {
+                    try {
+                        if (Os.stat(f.getPath()).st_uid == android.os.Process.myUid()
+                                && exePath(Os.readlink(f + "/exe")).endsWith("/libikernel.so")) {
+                            alive = true;
+                            break;
+                        }
+                    } catch (ErrnoException ignored) { }
+                }
+                if (!alive) {
+                    stillAlive = false;
+                    break;
+                }
+                android.os.SystemClock.sleep(100);
+            }
+            if (stillAlive) {
+                ioErr[0] = new IOException("Guest processes are still running");
+                return null;
+            }
+            try {
+                result[0] = task.run();
+            } catch (IOException e) {
+                ioErr[0] = e;
+            } catch (InterruptedException e) {
+                intErr[0] = e;
+            }
+            return null;
+        });
+        if (ioErr[0] != null) throw ioErr[0];
+        if (intErr[0] != null) throw intErr[0];
+        @SuppressWarnings("unchecked")
+        T typed = (T) result[0];
+        return typed;
+    }
+
     static synchronized void offline(Context c) throws IOException {
         switchTo(c, Device.PHONE);
         if (panelAnswers(c)) throw new IOException("iOS is still running");
