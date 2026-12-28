@@ -292,13 +292,25 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			"com.apple.nsurlsessiond-events": map[string]any{"example.download": map[string]any{}},
 		},
 	}
+	osanalytics := map[string]any{
+		"Label":        "com.apple.osanalytics.osanalyticshelper",
+		"MachServices": map[string]any{"com.apple.osanalytics.osanalyticshelper": true},
+		"LaunchEvents": map[string]any{
+			"com.apple.xpc.activity": map[string]any{"com.apple.osanalytics.submissions": map[string]any{"Delay": uint64(60)}},
+		},
+	}
 	original := map[string]any{
-		jobKey("com.apple.weatherd"): weather,
+		jobKey("com.apple.weatherd"):                      weather,
+		jobKey("com.apple.osanalytics.osanalyticshelper"): osanalytics,
 		chronodKey: map[string]any{
 			"Label": "com.apple.chronod", "RunAtLoad": true,
 			"MachServices": map[string]any{"com.apple.chronoservices": true}},
 	}
-	overrides := map[string]any{"com.apple.chronod": true, "com.example.kept": true}
+	overrides := map[string]any{
+		"com.apple.chronod":                       true,
+		"com.apple.osanalytics.osanalyticshelper": true,
+		"com.example.kept":                        true,
+	}
 	for _, label := range onDemand {
 		original[jobKey(label)] = map[string]any{
 			"Label": label, "MachServices": map[string]any{label + ".example": true},
@@ -402,6 +414,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	}
 	if got := jobs[jobKey("com.apple.weatherd")]; !reflect.DeepEqual(got, weather) {
 		t.Errorf("weatherd job = %#v, want original events and Mach services", got)
+	}
+	if got := jobs[jobKey("com.apple.osanalytics.osanalyticshelper")]; !reflect.DeepEqual(got, osanalytics) {
+		t.Errorf("osanalyticshelper job = %#v, want original events and Mach services", got)
 	}
 	for _, label := range onDemand {
 		want := map[string]any{"Label": label, "MachServices": map[string]any{label + ".example": true}}

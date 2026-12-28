@@ -87,6 +87,7 @@ HOST_TESTS="
   cellulartest
   msgtest
   psettest
+  kcdatatest
   memobjtest
   memobjsparsetest
   memobjsnapshotpintest
@@ -235,7 +236,7 @@ if [ -x "$CXX" ]; then
   # --gc-sections: each test calls into the kernel's own files and drops what it does not use.
   KFLAGS="--target=aarch64-linux-android33 -std=gnu++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -pthread"
   for k in bsd_aio bsd_fd bsd_fs bsd_lock bsd_net bsd_proc cellular commpage counter cred darwin device_id diskimage fileport fsevents hostlink \
-           identity iokit iosurface ipc kevent log memobj mig path proc rlimit sandbox scaler sem sensors shm signals \
+           identity iokit iosurface ipc kcdata kevent log memobj mig path proc rlimit sandbox scaler sem sensors shm signals \
            sysv_sem sysv_shm torch vm wifi; do
     # shellcheck disable=SC2086
     spawn "$CXX" $KFLAGS -c "kernel/$k.cpp" -o "$OBJ/$k.o"
@@ -285,6 +286,7 @@ if [ -x "$CXX" ]; then
   link_test loaderheadertest tests/host/loaderheadertest.cpp
   link_test msgtest        tests/host/msgtest.cpp "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test psettest       tests/host/psettest.cpp "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o"
+  link_test kcdatatest     tests/host/kcdatatest.cpp "$OBJ/kcdata.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test memobjtest     -DIDROID_MEMOBJ_REAL_VM -Wl,--wrap=mmap,--wrap=fallocate tests/host/memobjtest.cpp "$OBJ/memobj.o" "$OBJ/vm.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test memobjsparsetest tests/host/memobjsparsetest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
   link_test memobjsnapshotpintest tests/host/memobjsnapshotpintest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
@@ -447,6 +449,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/psettest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/psettest.cpp kernel/ipc.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/psettest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/kcdatatest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/kcdatatest.cpp kernel/kcdata.cpp kernel/ipc.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/kcdatatest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/proccredtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \

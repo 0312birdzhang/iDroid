@@ -47,6 +47,7 @@ EXPECTED_HOST_ORDER = [
     "cellulartest",
     "msgtest",
     "psettest",
+    "kcdatatest",
     "memobjtest",
     "memobjsparsetest",
     "memobjsnapshotpintest",

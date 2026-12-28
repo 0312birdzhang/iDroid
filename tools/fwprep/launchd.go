@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v42\n"
+const launchdPruneVersion = "p1-2-v43\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -118,7 +118,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.terminusd",
 
 	// Pure telemetry, analytics, and diagnostic uploaders.
-	"com.apple.osanalytics.osanalyticshelper",
 	"com.apple.osanalytics.osanalyticshelper.agent",
 	"com.apple.analyticsagent",
 	"com.apple.audioanalyticsd",
@@ -387,7 +386,13 @@ var accountServiceLabels = []string{
 //	had here, and shows nothing until it knows: a query that fails is only logged, so without
 //	the daemon the app stays black. Nothing else asks for it: it starts when Fitness is opened
 //	(pruneLaunchdDocWith leaves out the service apsd would start it by at every boot).
+//	com.apple.osanalytics.osanalyticshelper: ReportCrashService hands finished .ips crash
+//	reports to it over XPC (com.apple.osanalytics.osanalyticshelper) to write under
+//	/var/mobile/Library/Logs/CrashReporter. With it disabled, crash reports generated for
+//	EXC_CORPSE_NOTIFY are dropped. Its LaunchEvents is preserved because libxpc asserts on
+//	its declared XPC activities when stripped.
 var launchdReenabledLabels = append([]string{
+	"com.apple.osanalytics.osanalyticshelper",
 	"com.apple.fitcore",
 	"com.apple.passd",
 	// GPUserExperienceProxy needs GamePolicy to complete gamecontrollerd's Home action.
@@ -751,6 +756,7 @@ var watchDisabledLabels = []string{
 	"com.apple.locationd",
 	"com.apple.passd",
 	"com.apple.fitcore",
+	"com.apple.osanalytics.osanalyticshelper",
 }
 
 // productName returns SystemVersion.plist's ProductName for root, or "" if unavailable.
@@ -818,9 +824,10 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
 				delete(job, "RunAtLoad")
 			}
 			delete(job, "KeepAlive")
-			// On iOS, weatherd relies on the firmware's XPC activity and background
-			// URL session events to wake before Weather opens.
-			if watch || label != "com.apple.weatherd" {
+			// On iOS, weatherd and osanalyticshelper rely on their LaunchEvents XPC
+			// activity declarations (osanalyticshelper asserts on its XPC activities
+			// when LaunchEvents is stripped).
+			if watch || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
 				delete(job, "LaunchEvents")
 			}
 			// registry.go strips filesystems:e-apfs so usermanagerd boots on the single Data

@@ -43,6 +43,7 @@
 #include "threads.h"
 #include "tcp_endpoints.h"
 #include "ipc.h"
+#include "kcdata.h"
 #include "iokit.h"
 #include "sandbox.h"
 #include "shm.h"
@@ -393,6 +394,7 @@ int main(int argc, char** argv) {
   fsevents::init();
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();
+  kcdata::init();
   if (first_pid == 1) memobj::start_collector();
   iosurface::init();
   iokit::init_input();

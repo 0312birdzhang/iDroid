@@ -80,6 +80,7 @@
 #include "sysv_shm.h"
 #include "threads.h"
 #include "ipc.h"
+#include "kcdata.h"
 #include "isa_compat.h"
 #include "kevent.h"
 #include "proc.h"
@@ -5371,6 +5372,21 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], reason);
       log_guest_frames(c.x()[29]);
       log_crash_messages();
+      {
+        kcdata::CrashInfo ci{};
+        ci.darwin_sig = 6;  // SIGABRT
+        ci.exc_type = 10;   // EXC_CRASH
+        for (int i = 0; i < 29; ++i) ci.x[i] = c.x()[i];
+        ci.fp = c.x()[29];
+        ci.lr = c.x()[30];
+        ci.sp = c.uc->uc_mcontext.sp;
+        ci.pc = c.uc->uc_mcontext.pc;
+        ci.cpsr = static_cast<uint32_t>(c.uc->uc_mcontext.pstate);
+        if (c.th) {
+          ci.thread_id = c.th->guest_tid;
+        }
+        kcdata::report_crash(ci);
+      }
       proc::on_exit(6);
       _exit(134);
     }

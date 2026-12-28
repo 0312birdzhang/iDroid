@@ -36,6 +36,7 @@
 #include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
+#include "kcdata.h"
 #include "home_cores.h"
 #include "isa_compat.h"
 #include "kevent.h"
@@ -1833,6 +1834,44 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   log_guest_frames(m.regs[29]);
   identify_tweak_culprit(m.pc, m.regs[30], m.regs[29]);
   log_crash_messages();
+
+  kcdata::CrashInfo ci{};
+  ci.fault_addr = reinterpret_cast<uint64_t>(si->si_addr);
+  const bool prot_fault = (sig == SIGSEGV) && vm::fault_is_protection(si->si_code, ci.fault_addr);
+  ci.darwin_sig = proc::linux_signal_to_darwin(prot_fault ? SIGBUS : sig);
+  if (sig == SIGSEGV) {
+    ci.exc_type = 1;  // EXC_BAD_ACCESS
+    ci.code0 = prot_fault ? 2 : 1;  // KERN_PROTECTION_FAILURE : KERN_INVALID_ADDRESS
+    ci.code1 = static_cast<int64_t>(ci.fault_addr);
+  } else if (sig == SIGBUS) {
+    ci.exc_type = 1;  // EXC_BAD_ACCESS
+    ci.code0 = 2;     // KERN_PROTECTION_FAILURE
+    ci.code1 = static_cast<int64_t>(ci.fault_addr);
+  } else if (sig == SIGILL) {
+    ci.exc_type = 2;  // EXC_BAD_INSTRUCTION
+    ci.code0 = 1;
+    ci.code1 = 0;
+  } else if (sig == SIGFPE) {
+    ci.exc_type = 3;  // EXC_ARITHMETIC
+    ci.code0 = 1;
+    ci.code1 = 0;
+  } else if (sig == SIGTRAP) {
+    ci.exc_type = 6;  // EXC_BREAKPOINT
+    ci.code0 = 1;
+    ci.code1 = static_cast<int64_t>(m.pc);
+  } else {
+    ci.exc_type = 10;  // EXC_CRASH
+  }
+  for (int i = 0; i < 29; ++i) ci.x[i] = m.regs[i];
+  ci.fp = m.regs[29];
+  ci.lr = m.regs[30];
+  ci.sp = m.sp;
+  ci.pc = m.pc;
+  ci.cpsr = static_cast<uint32_t>(m.pstate);
+  if (ThreadHost* th = current_thread()) {
+    ci.thread_id = th->guest_tid;
+  }
+  kcdata::report_crash(ci);
 }
 
 // Apple implementation-defined system registers some cache code touches; emulated

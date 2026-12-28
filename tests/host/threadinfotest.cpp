@@ -25,6 +25,7 @@
 
 #include "../../kernel/ipc.h"
 #include "../../kernel/iokit.h"
+#include "../../kernel/kcdata.h"
 #include "../../kernel/memobj.h"
 #include "../../kernel/mig.h"
 #include "../../kernel/proc.h"
@@ -234,6 +235,10 @@ mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
 }
 uint32_t kobject_port(mig::Kobj, uint64_t) { return 0; }
 void kobject_destroy(uint32_t) {}
+int port_type(uint32_t, uint32_t* t) {
+  if (t) *t = 0;
+  return 0;
+}
 void kobject_destroy_key(uint64_t) {}
 static uint32_t owned_thread;
 static uint32_t owned_self;
@@ -348,6 +353,11 @@ bool region(uint64_t addr, Region* out) {
 }
 bool region_from_maps_fd(int, uint64_t, Region*) { return false; }
 }  // namespace memobj
+
+namespace kcdata {
+int map_into_self(uint64_t, uint64_t*, uint64_t*) { return 4; }
+bool report_crash(const CrashInfo&) { return false; }
+}  // namespace kcdata
 
 namespace identity {
 static bool g_mac = false;
