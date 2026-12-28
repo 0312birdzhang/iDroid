@@ -7,7 +7,7 @@ import Sailfish.Silica 1.0
 
 ApplicationWindow {
     id: window
-    property bool fastDisplay: fastDefault
+    property int refreshIndex: refreshDefault
     property bool lowerResolution: lowerDefault
     property int widthIndex: widthDefault
     property int islandIndex: islandDefault
@@ -81,14 +81,16 @@ ApplicationWindow {
                         onClicked: window.carPlayEnabled = !window.carPlayEnabled
                     }
 
-                    TextSwitch {
+                    ComboBox {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: fastTitle
-                        description: fastHint
-                        checked: window.fastDisplay
-                        automaticCheck: false
-                        onClicked: window.fastDisplay = !window.fastDisplay
+                        label: refreshTitle
+                        currentIndex: window.refreshIndex
+                        menu: ContextMenu {
+                            MenuItem { text: automaticLabel; onClicked: window.refreshIndex = 0 }
+                            MenuItem { text: "60 Hz"; onClicked: window.refreshIndex = 1 }
+                            MenuItem { text: "30 Hz"; onClicked: window.refreshIndex = 2 }
+                        }
                     }
 
                     ComboBox {

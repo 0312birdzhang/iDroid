@@ -3,6 +3,10 @@
 #include <cassert>
 
 int main() {
+    assert(PhoneDisplay::refresh(0, 119.88) == 120);
+    assert(PhoneDisplay::refresh(60, 90) == 60);
+    assert(PhoneDisplay::refresh(30, 59.94) == 30);
+    assert(PhoneDisplay::refresh(0, 0) == 60);
     const QSize jolla(1032, 2272);
     assert(PhoneDisplay::fit(jolla, -1, true, false).spec() == "780x1688@2");
     assert(PhoneDisplay::fit(jolla, 0, true, false).spec() == "780x1716@2");

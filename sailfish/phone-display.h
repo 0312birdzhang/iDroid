@@ -11,6 +11,11 @@ struct PhoneDisplay {
     int points = 390, rows = 844, scale = 3;
     QSize panel;
 
+    static int refresh(int limit, double reported) {
+        const int hz = reported >= 10 && reported <= 240 ? qRound(reported) : 60;
+        return limit == 30 || limit == 60 ? qMin(hz, limit) : hz;
+    }
+
     static PhoneDisplay fit(QSize size, int requested, bool reduced, bool immersive) {
         PhoneDisplay d;
         d.scale = reduced ? 2 : 3;

@@ -87,6 +87,14 @@ enum class RenderMode { Auto, GpuCopy, Cpu };
 
 const QList<int> interfaceWidths{-1, 0, 320, 346, 360, 390, 406, 460, 520};
 const QStringList islandModes{"off", "activities", "always"};
+const QList<int> refreshLimits{0, 60, 30};
+
+int savedRefreshLimit() {
+    const QSettings settings;
+    const int old = settings.value("display/fast", true).toBool() ? 60 : 30;
+    const int limit = settings.value("display/refresh", old).toInt();
+    return refreshLimits.contains(limit) ? limit : old;
+}
 
 QRect cameraCutout() {
     QProcess config;
@@ -385,10 +393,11 @@ public:
         phone = isPhone;
         useSdl = phone && (qEnvironmentVariableIsSet("IDROID_SDL") ? qgetenv("IDROID_SDL") == "1"
                            : QSettings().value("display/sdl", false).toBool());
-        fast = phone && (qEnvironmentVariableIsSet("IDROID_60HZ") ? qgetenv("IDROID_60HZ") == "1"
-                          : QSettings().value("display/fast", true).toBool());
         if (phone) {
             const QSettings settings;
+            refreshHz = qEnvironmentVariableIsSet("IDROID_60HZ") ? (qgetenv("IDROID_60HZ") == "1" ? 60 : 30)
+                : PhoneDisplay::refresh(savedRefreshLimit(), screen()->refreshRate());
+            qInfo() << "Sailfish screen Hz" << screen()->refreshRate() << "guest Hz" << refreshHz;
             const bool reduced = qEnvironmentVariableIsSet("IDROID_2X") ? qgetenv("IDROID_2X") == "1"
                 : settings.value("display/reduced", false).toBool();
             const QSize pixels = screen()->size() * screen()->devicePixelRatio();
@@ -798,7 +807,7 @@ private:
     void startGuest() {
         QStringList arguments = {QStringLiteral("--root"), root, QStringLiteral("--scratch"), scratch,
                                  QStringLiteral("--panel-port"), QString::number(port),
-                                 QStringLiteral("--refresh"), QString::number(fast ? 60 : 30)};
+                                 QStringLiteral("--refresh"), QString::number(refreshHz)};
         if (phone) {
             arguments << "--phone-display" << display.spec();
             if (island != "off") arguments << "--dynamic-island" << island;
@@ -1208,7 +1217,8 @@ private:
     }
 
     const bool watch;
-    bool fast = false, phone = false;
+    int refreshHz = 30;
+    bool phone = false;
     PhoneDisplay display;
     QString island;
     WatchInput watchInput;
@@ -1342,7 +1352,9 @@ int main(int argc, char* argv[]) {
         if (setup.selectedDevice() == FirmwareSetup::Phone && setupView.rootObject()) {
             QSettings settings;
             settings.setValue("display/sdl", setupView.rootObject()->property("sdlDisplay"));
-            settings.setValue("display/fast", setupView.rootObject()->property("fastDisplay"));
+            const int limit = refreshLimits.value(setupView.rootObject()->property("refreshIndex").toInt(), 60);
+            settings.setValue("display/refresh", limit);
+            settings.setValue("display/fast", limit != 30);
             settings.setValue("display/reduced", setupView.rootObject()->property("lowerResolution"));
             settings.setValue("display/points", interfaceWidths.value(setupView.rootObject()->property("widthIndex").toInt(), -1));
             settings.setValue("display/island", islandModes.value(setupView.rootObject()->property("islandIndex").toInt(), "off"));
@@ -1376,10 +1388,9 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("sdlTitle", localized("SDL2 display (experimental)", "SDL2 显示（实验性）"));
     context->setContextProperty("sdlHint", localized("Use OpenGL ES for fullscreen display. Falls back to Qt on startup failure.",
         "使用 OpenGL ES 全屏显示，启动失败时自动切回 Qt。"));
-    context->setContextProperty("fastDefault", QSettings().value("display/fast", true).toBool());
+    context->setContextProperty("refreshDefault", refreshLimits.indexOf(savedRefreshLimit()));
     context->setContextProperty("lowerDefault", QSettings().value("display/reduced", false).toBool());
-    context->setContextProperty("fastTitle", localized("60 Hz refresh rate", "60 Hz 刷新率"));
-    context->setContextProperty("fastHint", localized("Turn off to use 30 Hz and save power.", "关闭后使用 30 Hz，降低功耗。"));
+    context->setContextProperty("refreshTitle", localized("Refresh rate", "刷新率"));
     context->setContextProperty("lowerTitle", localized("Lower rendering resolution", "降低渲染分辨率"));
     context->setContextProperty("lowerHint", localized("Render at 2× instead of 3× to reduce GPU load.", "以 2 倍替代 3 倍渲染，降低 GPU 负载。"));
     context->setContextProperty("widthDefault", qMax(0, interfaceWidths.indexOf(QSettings().value("display/points", -1).toInt())));
