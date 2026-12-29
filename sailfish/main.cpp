@@ -12,6 +12,7 @@
 #include "home-overlay.h"
 #include "location-link.h"
 #include "watch-panel.h"
+#include "watch-timer-wake.h"
 #include "phone-display.h"
 #include "guest-lock.h"
 
@@ -446,6 +447,9 @@ public:
     }
 
     ~PanelWindow() override {
+        alarms.requestInterruption();
+        stopwatch.requestInterruption();
+        countdown.requestInterruption();
         // The socket outlives the frame images and hardware. Its destructor can
         // emit disconnected() and run the reset handler on destroyed members.
         socket.disconnect(this);
@@ -574,6 +578,11 @@ public:
             if (!error.isEmpty()) qWarning() << "Quick Share adapter" << error;
         }
         if (phone || (watch && qgetenv("IDROID_COMPANION") == "1")) prepareCompanion();
+        if (watch && !timerWake.start(root, packagedFwprep(), [this] {
+                if (panelOn || !displayAwake || !isExposed() || !isActive() || !failure.isEmpty()) return;
+                packet({keyMagic, 1, 0x83, 1, 0});
+                packet({keyMagic, 1, 0x83, 0, 0});
+            })) qWarning("Cannot watch for watchOS timer events");
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
             fail(localized("Could not allocate a local display port.", "无法分配本地显示端口。"));
@@ -840,7 +849,10 @@ private:
         const QString watchHome = FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem();
         if (watchHome.isEmpty() || phoneHome.isEmpty() || firmware != (watch ? watchHome : phoneHome)) return;
         if (phone) homeOverlay.setWatchAvailable(true);
-        if (!QSettings().value("watch/syncClocks", false).toBool()) return;
+        const QSettings settings;
+        const bool clocks = settings.value("watch/syncClocks", false).toBool();
+        const bool alarmOptIn = settings.value("watch/syncAlarmsV2", false).toBool();
+        if (!clocks && !alarmOptIn) return;
         const auto supported = [](const QString& base, const QByteArray& build) {
             QFile version(base + "/root/System/Library/CoreServices/SystemVersion.plist");
             return version.open(QIODevice::ReadOnly) && version.read(65536).contains("<string>" + build + "</string>");
@@ -848,11 +860,13 @@ private:
         if (!supported(phoneHome, "24B156") || !supported(watchHome, "24S118")) return;
         const QString module = watch ? "native-clock-watch/idroid-stopwatch.dylib" : "native-clock-phone/idroid-stopwatch.dylib";
         if (!prepareDaemon(root, QFileInfo(guestDaemon).dir().filePath(module)).isEmpty()) return;
-        syncClocks = true;
-        if (watch) {
-            stopwatch.follow(phoneHome + "/root", root, false);
-            countdown.follow(phoneHome + "/root", root, true);
+        syncClocks = clocks;
+        syncAlarms = alarmOptIn;
+        if (watch && syncClocks) {
+            stopwatch.follow(phoneHome + "/root", root, ClockLink::Stopwatch);
+            countdown.follow(phoneHome + "/root", root, ClockLink::Countdown);
         }
+        if (watch && syncAlarms) alarms.follow(phoneHome + "/root", root, ClockLink::Alarm);
     }
 
     void prepareCamera() {
@@ -990,8 +1004,13 @@ private:
             // Select the upstream event socket as well as its ioctl handler.
             environment.remove("IDROID_WIFI");
         }
-        if (syncClocks) {
-            arguments << "--only" << (watch ? "NanoStopwatch,NanoTimer" : "MobileTimer")
+        if (syncClocks || syncAlarms) {
+            QStringList apps;
+            if (!watch) apps << "MobileTimer";
+            if (watch && syncClocks) apps << "NanoStopwatch" << "NanoTimer";
+            if (watch && syncAlarms) apps << "NanoAlarm";
+            if (syncAlarms) arguments << "--guest-env" << "IDROID_SYNC_ALARMS=1";
+            arguments << "--only" << apps.join(',')
                       << "--guest-env" << "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-stopwatch.dylib";
         } else if (useWifi && qgetenv("IDROID_WIFI_TRACE") == "1") {
             arguments << "--log" << "missing" << "--only" << "wifid";
@@ -1403,8 +1422,9 @@ private:
     HostHardware hardware;
     AudioLink audio;
     AirDropLink airDrop;
-    bool syncClocks = false;
-    ClockLink stopwatch, countdown;
+    bool syncClocks = false, syncAlarms = false;
+    ClockLink stopwatch, countdown, alarms;
+    WatchTimerWake timerWake;
     QProcess location;
     quint32 locationDemand = 0;
     int locationLevel = 0;
@@ -1547,6 +1567,7 @@ int main(int argc, char* argv[]) {
             settings.setValue("hardware/cellular", setupView.rootObject()->property("mobileSignal"));
             settings.setValue("display/lock", setupView.rootObject()->property("lockGuest"));
             settings.setValue("watch/syncClocks", setupView.rootObject()->property("syncClocks"));
+            settings.setValue("watch/syncAlarmsV2", setupView.rootObject()->property("syncAlarms"));
         }
         window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
@@ -1588,6 +1609,11 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("backgroundDefault", QSettings().value("audio/background", false).toBool());
     context->setContextProperty("watchInstalled", setup.canSelectDevice() && !FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem().isEmpty());
     context->setContextProperty("clockDefault", QSettings().value("watch/syncClocks", false).toBool());
+    context->setContextProperty("alarmDefault", QSettings().value("watch/syncAlarmsV2", false).toBool());
+    context->setContextProperty("alarmTitle", localized("Sync new one-time alarms", "同步新建的单次闹钟"));
+    context->setContextProperty("alarmHint", localized(
+        "Open Clock on iPhone and Alarms on the companion watch first. Editing, deleting or stopping a paired alarm can affect both devices.",
+        "先打开手机时钟和伴随手表的闹钟。修改、删除或停止响铃可能同时作用于两端已配对的闹钟。"));
     context->setContextProperty("clockTitle", localized("Sync stopwatch and timer", "同步秒表和倒计时"));
     context->setContextProperty("clockHint", localized("Open Watch from the floating menu. Open both clock apps before starting a timer.",
         "从悬浮菜单启动手表。在两端都打开时钟应用后再开始计时。"));

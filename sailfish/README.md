@@ -21,7 +21,9 @@ Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. iPad downloads use `~
 
 Choose `Watch7,1` for the 41 mm model. The 352 × 430 panel has two controls on the right. Tap the upper crown for Home or drag it vertically to scroll. Hold or tap the lower side button for power. The watch follows the host battery level and reports that it is off the charger. Its Metal bundle supports watch faces on compatible GPUs. CPU rendering can show a fallback face.
 
-With both systems prepared in their default locations, open **Watch** from the iPhone floating menu. The watch has its own window and user service. Switch between the two running windows in Sailfish. Closing one leaves the other running. To sync the native stopwatch or a single new countdown, enable **Sync stopwatch and timer** before starting iOS, launch the companion and open the relevant clock apps on both sides. Leave both timers idle before starting a countdown. Alarm sync is unavailable.
+With both systems prepared in their default locations, open **Watch** from the iPhone floating menu. The watch has its own window and user service. Switch between the two running windows in Sailfish. Closing one leaves the other running. To sync the native stopwatch or a single new countdown, enable **Sync stopwatch and timer** before starting iOS, launch the companion and open the relevant clock apps on both sides. Leave both timers idle before starting a countdown.
+
+**Sync new one-time alarms** is a separate option, off by default. Start both systems with the option enabled. Open Clock on iPhone and Alarms on the companion watch, wait a few seconds, then create a one-time alarm at an unused time. Check that it appears on the other side. Once paired, changes to the time or enabled state and deletions can propagate in either direction. Tapping Stop while both are ringing can silence both. Existing, repeating, sleep and snoozed alarms are excluded. Pairings last only for the current connection. A fresh timer or alarm can wake the foreground watch panel while the Sailfish display is on. Keep an independent alarm for anything important.
 
 ### iPhone and iPad bridges
 

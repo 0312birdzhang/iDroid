@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
         });
     }
     ClockLink link;
-    link.follow(homes[0], homes[1], true);
+    link.follow(homes[0], homes[1], ClockLink::Countdown);
     for (int i = 0; i < 200 && !writes; ++i) QTest::qWait(10);
     assert(writes == 1);
     QTest::qWait(80);

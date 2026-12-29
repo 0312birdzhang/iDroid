@@ -16,6 +16,7 @@ ApplicationWindow {
     property bool lockGuest: lockDefault
     property bool backgroundAudio: backgroundDefault
     property bool syncClocks: clockDefault
+    property bool syncAlarms: alarmDefault
     property bool sdlDisplay: sdlDefault
     property bool carPlayEnabled: carPlayDefault
     visible: true
@@ -243,6 +244,16 @@ ApplicationWindow {
                         checked: window.syncClocks
                         automaticCheck: false
                         onClicked: window.syncClocks = !window.syncClocks
+                    }
+
+                    TextSwitch {
+                        visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported && watchInstalled
+                        enabled: !firmwareSetup.busy
+                        text: alarmTitle
+                        description: alarmHint
+                        checked: window.syncAlarms
+                        automaticCheck: false
+                        onClicked: window.syncAlarms = !window.syncAlarms
                     }
                 }
             }

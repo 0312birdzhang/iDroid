@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clock-link.h"
 #include "clock-pair.h"
+#include "alarm-pair.h"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -21,16 +22,40 @@ bool attach(QLocalSocket& socket, const QString& path) {
     return !getsockopt(socket.socketDescriptor(), SOL_SOCKET, SO_PEERCRED, &peer, &len) && peer.uid == getuid();
 }
 
-template<class T> bool exchange(QLocalSocket& socket, const T& request, T& response) {
+template<class T, class U> bool exchange(QLocalSocket& socket, const T& request, U& response) {
     QElapsedTimer elapsed;
     elapsed.start();
-    const int bytes = sizeof request;
-    if (socket.write(reinterpret_cast<const char*>(&request), bytes) != bytes) return false;
+    if (socket.write(reinterpret_cast<const char*>(&request), sizeof request) != sizeof request) return false;
+    const int bytes = sizeof response;
     while (socket.bytesAvailable() < bytes) {
         const int left = 450 - int(elapsed.elapsed());
         if (left <= 0 || !socket.waitForReadyRead(left)) return false;
     }
     return socket.read(reinterpret_cast<char*>(&response), bytes) == bytes;
+}
+
+void relayAlarms(QLocalSocket (&socket)[2]) {
+    using namespace Alarms;
+    Session session;
+    auto* thread = QThread::currentThread();
+    while (!thread->isInterruptionRequested()) {
+        List samples[2];
+        QElapsedTimer age;
+        age.start();
+        for (int i = 0; i < 2; ++i)
+            if (!exchange(socket[i], Request{}, samples[i]) || !samples[i].valid()) return;
+        Request q;
+        const int to = session.target(samples, now(), q);
+        if (to >= 0) {
+            if (q.op == Remove) QThread::msleep(300);
+            List check, reply;
+            if (!exchange(socket[1 - to], Request{}, check) || !check.valid() ||
+                !check.same(samples[1 - to]) || age.elapsed() > 1000 || thread->isInterruptionRequested()) return;
+            q.deadline = now() + 1;
+            if (!exchange(socket[to], q, reply) || !session.confirm(to, q, reply)) return;
+        }
+        for (int i = 0; i < 15 && !thread->isInterruptionRequested(); ++i) QThread::msleep(50);
+    }
 }
 
 template<class T> void relay(QLocalSocket (&socket)[2], int interval) {
@@ -57,9 +82,10 @@ ClockLink::~ClockLink() {
     wait();
 }
 
-void ClockLink::follow(const QString& phoneRoot, const QString& watchRoot, bool timer) {
-    countdown = timer;
-    const QString suffix = timer ? "/private/var/tmp/idroid-countdown.sock" : "/private/var/tmp/idroid-native-clock.sock";
+void ClockLink::follow(const QString& phoneRoot, const QString& watchRoot, Kind type) {
+    kind = type;
+    const QString suffix = kind == Alarm ? "/private/var/tmp/idroid-alarm.sock" :
+        kind == Countdown ? "/private/var/tmp/idroid-countdown.sock" : "/private/var/tmp/idroid-native-clock.sock";
     paths[0] = phoneRoot + suffix;
     paths[1] = watchRoot + suffix;
     start();
@@ -70,7 +96,8 @@ void ClockLink::run() {
         if (QFileInfo::exists(paths[0]) && QFileInfo::exists(paths[1])) {
             QLocalSocket sockets[2];
             if (attach(sockets[0], paths[0]) && attach(sockets[1], paths[1])) {
-                if (countdown) relay<ClockPair::Countdown>(sockets, 500);
+                if (kind == Alarm) relayAlarms(sockets);
+                else if (kind == Countdown) relay<ClockPair::Countdown>(sockets, 500);
                 else relay<ClockPair::Stopwatch>(sockets, 100);
             }
         }

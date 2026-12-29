@@ -42,7 +42,7 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-5.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-6.aarch64.rpm
 rpm -qpi "$pkg"
 rpm -qpl "$pkg" | grep -E '/(idroid-daemon|fwprep|ikernel|bin/harbour-guest-panel|libgpuhost.so|native-gpu/.*)$'
 sha256sum "$pkg"
@@ -56,7 +56,7 @@ sha256sum "$pkg"
 
 ```bash
 set -e
-for t in phone-display guest-lock cellular-report camera-controls location-report share-batch package-records watch-panel clock-pair; do
+for t in phone-display guest-lock cellular-report camera-controls location-report share-batch package-records watch-panel clock-pair alarm-pair; do
     g++ -std=c++11 -fPIC "sailfish/tests/$t.cpp" $(pkg-config --cflags --libs Qt5Core) -o "build/test-$t"
     "build/test-$t"
 done
@@ -64,9 +64,17 @@ moc sailfish/audio-link.h -o build/moc_audio.cpp
 g++ -std=c++11 -fPIC sailfish/tests/audio-link.cpp sailfish/audio-link.cpp build/moc_audio.cpp \
     $(pkg-config --cflags --libs Qt5Core Qt5Network Qt5Test) -o build/test-audio
 build/test-audio
-g++ -std=c++11 -fPIC sailfish/tests/clock-link.cpp sailfish/clock-link.cpp \
-    $(pkg-config --cflags --libs Qt5Core Qt5Network Qt5Test) -o build/test-clock-link
-build/test-clock-link
+for t in clock-link alarm-link; do
+    g++ -std=c++11 -fPIC "sailfish/tests/$t.cpp" sailfish/clock-link.cpp \
+        $(pkg-config --cflags --libs Qt5Core Qt5Network Qt5Test) -o "build/test-$t"
+    "build/test-$t"
+done
+export PATH=/home/pc/.cache/idroid-toolchain/go/bin:$PATH
+(cd tools/fwprep && sh with-apfs.sh test -run 'TestWatch(Alarm|Timer)Event' -count=1 .)
+(cd tools/fwprep && sh with-apfs.sh build -o "$PWD/../../build/fwprep-wake-test" .)
+g++ -std=c++11 -fPIC sailfish/tests/watch-timer-wake.cpp sailfish/watch-timer-wake.cpp \
+    $(pkg-config --cflags --libs Qt5Core Qt5Test) -o build/test-watch-timer-wake
+build/test-watch-timer-wake "$PWD/build/fwprep-wake-test"
 ```
 
 在有 Wayland 会话的 Sailfish 设备上，保留 tests 目录和上一级 QuickShare.qml 的相对位置，运行 `python3 sailfish/tests/quickshare.py`。脚本需要 python3-dbus、PyGObject、dbus-run-session 和 qmlscene，单独创建模拟服务，验证选择页的状态变化。手机上实际传输需用户选择接收方。

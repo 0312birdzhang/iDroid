@@ -14,8 +14,10 @@ HEADERS += audio-link.h camera-controls.h location-report.h
 HEADERS += wifi-report.h
 HEADERS += airdrop-link.h share-batch.h
 SOURCES += airdrop-link.cpp
-HEADERS += clock-pair.h clock-link.h
+HEADERS += clock-pair.h clock-link.h alarm-pair.h
 HEADERS += package-records.h
+HEADERS += watch-timer-wake.h
+SOURCES += watch-timer-wake.cpp
 SOURCES += clock-link.cpp
 SOURCES += audio-link.cpp
 

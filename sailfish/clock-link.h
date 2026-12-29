@@ -5,9 +5,10 @@
 class ClockLink : public QThread {
 public:
     ~ClockLink() override;
-    void follow(const QString& phoneRoot, const QString& watchRoot, bool countdown);
+    enum Kind { Stopwatch, Countdown, Alarm };
+    void follow(const QString& phoneRoot, const QString& watchRoot, Kind kind);
 private:
     void run() override;
     QString paths[2];
-    bool countdown = false;
+    Kind kind = Stopwatch;
 };
