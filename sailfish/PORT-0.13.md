@@ -87,3 +87,7 @@ WSL 的 clock-pair 和 clock-link 通过，包括圈数、起停、冲突、分�
 ### 7.3 0.13.0-3 装机与并行启动
 
 RPM SHA-256 为 c5dfd910f2507e4fbcc4cb324ae7dc26109e285d98b6cbfe4c12e44231014470。11 个资源与官方 APK 一致。设备 rpm -V 干净，21 个文件与包内摘要一致。主程序和手表程序都已运行新二进制。手机报告 90 Hz，保留 60 Hz 上限，检测到两个镜头，已安装 AirDrop 适配库。两个 systemd 服务、两组 launchd 和 backboardd 并行，SpringBoard 和 Carousel 都存在，两个 GPU 日志都有绘制记录。停止手表不影响手机端主进程。发现外部停止服务时面板先被 SIGTERM 终止，来宾进程未随之退出，systemd 五秒后强制清理，结果为 timeout。
+
+### 7.4 退出处理
+
+0.13.0-4 让 systemd 先通知所选面板。SIGTERM 通过 eventfd 唤醒 Qt 主循环，走与正常关窗相同的清理路径，停止来宾私有进程组并释放目录锁。systemd 的超时兜底限定在本服务的控制组内。

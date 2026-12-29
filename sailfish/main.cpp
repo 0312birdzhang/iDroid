@@ -42,6 +42,7 @@
 #include <QQuickView>
 #include <QSaveFile>
 #include <QSocketNotifier>
+#include <sys/eventfd.h>
 #include <sys/prctl.h>
 #include <signal.h>
 #include <QScreen>
@@ -69,6 +70,47 @@
 #include <unistd.h>
 
 namespace {
+
+// systemd first signals just the panel. Wake Qt so that normal teardown stops
+// the guest's private process group, releases its lock and removes the sockets.
+volatile sig_atomic_t quitEvent = -1;
+void requestShutdown(int) {
+    const int saved = errno;
+    const quint64 one = 1;
+    const auto written = ::write(quitEvent, &one, sizeof one);
+    (void)written;
+    errno = saved;
+}
+
+class ManagedShutdown {
+public:
+    ManagedShutdown() {
+        if (qgetenv("IDROID_MANAGED") != "1" && qgetenv("IDROID_COMPANION") != "1") return;
+        const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (fd < 0) return;
+        quitEvent = fd;
+        input.reset(new QSocketNotifier(fd, QSocketNotifier::Read));
+        QObject::connect(input.get(), &QSocketNotifier::activated, input.get(), [this](int) {
+            input->setEnabled(false);
+            QCoreApplication::quit();
+        });
+        struct sigaction action{};
+        action.sa_handler = requestShutdown;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESTART;
+        installed = !sigaction(SIGTERM, &action, &previous);
+    }
+    ~ManagedShutdown() {
+        if (installed) sigaction(SIGTERM, &previous, nullptr);
+        input.reset();
+        if (quitEvent >= 0) ::close(quitEvent);
+        quitEvent = -1;
+    }
+private:
+    bool installed = false;
+    struct sigaction previous{};
+    std::unique_ptr<QSocketNotifier> input;
+};
 
 constexpr quint32 bgraFrameMagic = 0x47424449;  // IDBG, opaque BGRA on little-endian Sailfish
 constexpr quint32 frameMagic = 0x42464449;
@@ -1451,6 +1493,7 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
     QGuiApplication application(argc, argv);
+    ManagedShutdown shutdown;
     application.setApplicationName(QStringLiteral("harbour-guest-panel"));
     application.setApplicationDisplayName(QStringLiteral("iFish"));
     QCommandLineParser options;

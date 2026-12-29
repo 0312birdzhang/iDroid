@@ -6,5 +6,5 @@ Description=iFish Watch
 ExecStart=/usr/bin/harbour-guest-panel --device Watch7,1
 Environment=QT_QPA_PLATFORM=wayland
 Environment=IDROID_COMPANION=1
-KillMode=control-group
-TimeoutStopSec=5s
+KillMode=mixed
+TimeoutStopSec=10s
