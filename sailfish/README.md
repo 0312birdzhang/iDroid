@@ -1,5 +1,7 @@
 # iFish for Sailfish OS
 
+Pull down on the setup page and choose **About** for the installed version, a project introduction, source code and license links. The setup, IPA picker and Quick Share windows use a monochrome iFish cover that follows the Sailfish ambience. The interface follows the system language at launch. English, Simplified Chinese and Russian are available, with English as the fallback.
+
 See [0.13 port status](PORT-0.13.md) for implementation and device checks. The setup page keeps Start and Import above the options. The phone can use the original iPhone 14 layout, automatic sizing or a fixed logical width, at 2× or 3×. Automatic refresh follows the host screen. You can cap it at 60 or 30 Hz. Mobile signal display, guest lock screen and background playback are opt-in. The lock screen leaves authentication to Sailfish.
 
 iOS and iPadOS use the bundled speaker driver and PulseAudio. Enabling background playback also exposes transport controls through MPRIS. Camera focus regions, exposure and rear zoom depend on droidcamsrc capabilities. Flash requests still use a preview frame.

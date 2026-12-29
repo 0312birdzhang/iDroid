@@ -123,3 +123,10 @@ RPM SHA-256 为 c5dfd910f2507e4fbcc4cb324ae7dc26109e285d98b6cbfe4c12e44231014470
 - WSL 通过 15 组面板测试及上游 TestWatchTimerEvent、TestWatchAlarmEvent。JP2601 独立 QML 会话确认闹钟开关默认关闭，切换不影响秒表，切换到手表机型后隐藏。升级预检和安装成功，rpm -V 无输出，21 个关键文件摘要一致，guest-exit 返回 42，定位子进程就绪。
 - 设备上用临时目录执行 ARM64 的 alarm-pair、alarm-link、clock-link 和 watch-timer-wake，覆盖分包、撤回删除、断线不重放、同时编辑、停响条件、原子替换、原地写入与重复事件。使用随包 fwprep 及合成偏好数据，未改动用户闹钟和同步配置。
 - 09:51 启动新版手表服务，PID 11120，主程序 SHA-256 为 84e9ec6940f03d80dffcd1176faf9e82951f3f53f10f332d921074683b9798da。已核对 inotify 监听的是手表 Preferences 目录，掩码 0x88。未开启同步时，ikernel 未带 IDROID_SYNC_ALARMS。Carousel 和 backboardd 有 GPU 绘制。测试手表约 1 秒正常退出，原手机面板 PID 3097 保持运行旧版，重新打开后加载新版。真实闹钟联动与到点亮屏仍待界面验证。
+
+## 0.13.0-7 封面、关于与界面翻译
+
+- 首页、IPA 选择器及 Quick Share 的 Silica 窗口共用 Cover.qml。参考 Sailfish 设置应用的单色满幅构图，用启动图标的手机与山形轮廓绘制 iFish 标识，跟随系统主题。保留来宾运行窗口原有的显示路径。
+- 首页下拉选择「关于」，可查看项目介绍、固件来源、当前 RPM 版本、项目和上游链接以及许可证。版本号由 RPM 构建传入。首页、安装进度、悬浮菜单、软件包记录、分享等界面统一使用 Qt 翻译。系统为中文或俄文时启动加载对应译文，默认英文。外部工具及系统服务返回的诊断保留原文。
+- [翻译检查](tests/translations.py) 核对源文、占位符及编译结果，简体中文、俄文各 169 条。JP2601 通过独立 Wayland 窗口测试菜单跳转和页面渲染，检查了中、英、俄与法语环境的英文回退。封面单独渲染为 446 × 714，未对桌面合成后的缩略图做目视验收。悬浮菜单和私有总线 Quick Share 模拟测试通过。
+- harbour-guest-panel-0.13.0-7.aarch64，SHA-256 为 af9c25a8b9614773dfe925a716dfdc42e52e670689eb5a4c0b7e8679033211f6。SDK rpmlint 仍报 9 错 6 警告，按 SDK 设置放行。已比对暂存源码、图标、翻译、内核和 fwprep 代码段、GPU host 及 11 项 APK 资源。设备升级后 rpm -V 无输出，23 个关键文件摘要一致，guest-exit 与 IDLC 启动检查通过。通过用户服务启动主程序，核对运行文件摘要及 ifish_zh.qm 映射后正常退出。

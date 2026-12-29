@@ -2,6 +2,9 @@
 <RCC>
   <qresource prefix="/setup">
     <file>Setup.qml</file>
+    <file>Cover.qml</file>
+    <file>AboutPage.qml</file>
+    <file>harbour-guest-panel.png</file>
     <file>HomeOverlay.qml</file>
     <file>GuestPlayer.qml</file>
     <file>QuickShare.qml</file>

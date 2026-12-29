@@ -24,7 +24,7 @@
 #include <wayland-client.h>
 
 HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
-    view.setTitle(QStringLiteral("iFish Home"));
+    view.setTitle(QStringLiteral("iFish"));
     view.setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
     view.setColor(Qt::transparent);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
@@ -37,7 +37,7 @@ HomeOverlay::HomeOverlay(QWindow* panel) : QObject(panel), panel(panel) {
         settings.value(QStringLiteral("homeOverlay/y"), 0.3).toDouble());
     view.rootContext()->setContextProperty(QStringLiteral("ipaInstaller"), &ipaInstaller);
     view.rootContext()->setContextProperty(QStringLiteral("ipaAction"),
-        localized("Install IPA", "安装 IPA"));
+        QCoreApplication::translate("iFish", "Install IPA"));
     view.rootContext()->setContextProperty(QStringLiteral("ipaAvailable"), false);
     view.rootContext()->setContextProperty("overlayVisible", false);
     view.rootContext()->setContextProperty("guestPlaying", false);
@@ -152,7 +152,7 @@ void HomeOverlay::refreshNetwork() {
     connect(call, &QDBusPendingCallWatcher::finished, this, [this, call] {
         call->deleteLater();
         const auto reply = call->reply();
-        if (reply.signature() != "a(oa{sv})") return emit networkChanged(localized("Unknown", "网络未知"));
+        if (reply.signature() != "a(oa{sv})") return emit networkChanged(QCoreApplication::translate("iFish", "Unknown"));
         const auto args = reply.arguments().first().value<QDBusArgument>();
         QString transport, state;
         bool vpn = false;
@@ -168,14 +168,14 @@ void HomeOverlay::refreshNetwork() {
             const auto type = props.value("Type").toString();
             if (type == "vpn") vpn = true;
             else if (transport.isEmpty()) {
-                transport = type == "wifi" ? QStringLiteral("Wi-Fi") : type == "cellular" ? localized("Mobile", "移动网络")
-                    : type == "ethernet" ? localized("Ethernet", "有线网络") : type;
-                state = status == "online" ? localized("Online", "在线") : localized("Connected", "已连接");
+                transport = type == "wifi" ? QStringLiteral("Wi-Fi") : type == "cellular" ? QCoreApplication::translate("iFish", "Mobile")
+                    : type == "ethernet" ? QCoreApplication::translate("iFish", "Ethernet") : type;
+                state = status == "online" ? QCoreApplication::translate("iFish", "Online") : QCoreApplication::translate("iFish", "Connected");
             }
         }
         args.endArray();
         if (vpn) transport += QStringLiteral(" · VPN");
-        emit networkChanged(transport.isEmpty() ? localized("Offline", "离线") : transport + QStringLiteral(" · ") + state);
+        emit networkChanged(transport.isEmpty() ? QCoreApplication::translate("iFish", "Offline") : transport + QStringLiteral(" · ") + state);
     });
 }
 
@@ -253,7 +253,7 @@ void HomeOverlay::setIpaRoot(const QString& root) {
 void HomeOverlay::ensureIpaPicker() {
     if (ipaPickerView) return;
     ipaPickerView = new QQuickView();
-    ipaPickerView->setTitle(QStringLiteral("Install IPA"));
+    ipaPickerView->setTitle(QCoreApplication::translate("iFish", "Install IPA"));
     ipaPickerView->setFlags(Qt::Window | Qt::FramelessWindowHint);
     ipaPickerView->installEventFilter(this);
     pickerActivation.setSingleShot(true);
@@ -271,9 +271,9 @@ void HomeOverlay::ensureIpaPicker() {
     ipaPickerView->rootContext()->setContextProperty(QStringLiteral("homeOverlay"), this);
     ipaPickerView->rootContext()->setContextProperty(QStringLiteral("ipaInstaller"), &ipaInstaller);
     ipaPickerView->rootContext()->setContextProperty(QStringLiteral("ipaAction"),
-        localized("Install IPA", "安装 IPA"));
-    ipaPickerView->rootContext()->setContextProperty("returnAction", localized("Return to iOS", "返回 iOS"));
-    ipaPickerView->rootContext()->setContextProperty("selectAction", localized("Choose IPA", "选择 IPA 文件"));
+        QCoreApplication::translate("iFish", "Install IPA"));
+    ipaPickerView->rootContext()->setContextProperty("returnAction", QCoreApplication::translate("iFish", "Return to iOS"));
+    ipaPickerView->rootContext()->setContextProperty("selectAction", QCoreApplication::translate("iFish", "Choose IPA"));
     ipaPickerView->setSource(QUrl(QStringLiteral("qrc:/setup/IpaPicker.qml")));
 }
 

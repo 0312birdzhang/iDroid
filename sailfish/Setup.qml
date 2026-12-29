@@ -7,6 +7,7 @@ import Sailfish.Silica 1.0
 
 ApplicationWindow {
     id: window
+    cover: Qt.resolvedUrl("Cover.qml")
     property int refreshIndex: refreshDefault
     property bool lowerResolution: lowerDefault
     property int widthIndex: widthDefault
@@ -46,6 +47,13 @@ ApplicationWindow {
                 anchors.fill: parent
                 contentHeight: column.height + Theme.paddingLarge
                 VerticalScrollDecorator {}
+
+                PullDownMenu {
+                    MenuItem {
+                        text: qsTr("About")
+                        onClicked: pageStack.push(Qt.resolvedUrl("AboutPage.qml"))
+                    }
+                }
 
                 Column {
                     id: column
@@ -123,15 +131,15 @@ ApplicationWindow {
                     Button {
                         anchors.horizontalCenter: parent.horizontalCenter
                         visible: firmwareSetup.hasPackageRecords
-                        text: Qt.locale().name.indexOf("zh") === 0 ? "软件包记录" : "Package records"
+                        text: qsTr("Package records")
                         onClicked: pageStack.push(Qt.resolvedUrl("PackageRecords.qml"), {records: firmwareSetup.packageRecords()})
                     }
 
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: carPlayTitle
-                        description: carPlayHint
+                        text: qsTr("Wireless CarPlay (experimental)")
+                        description: qsTr("For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.")
                         checked: window.carPlayEnabled
                         automaticCheck: false
                         onClicked: window.carPlayEnabled = !window.carPlayEnabled
@@ -140,10 +148,10 @@ ApplicationWindow {
                     ComboBox {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        label: refreshTitle
+                        label: qsTr("Refresh rate")
                         currentIndex: window.refreshIndex
                         menu: ContextMenu {
-                            MenuItem { text: automaticLabel; onClicked: window.refreshIndex = 0 }
+                            MenuItem { text: qsTr("Automatic"); onClicked: window.refreshIndex = 0 }
                             MenuItem { text: "60 Hz"; onClicked: window.refreshIndex = 1 }
                             MenuItem { text: "30 Hz"; onClicked: window.refreshIndex = 2 }
                         }
@@ -152,11 +160,11 @@ ApplicationWindow {
                     ComboBox {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        label: widthTitle
+                        label: qsTr("Interface size")
                         currentIndex: window.widthIndex
                         menu: ContextMenu {
                             MenuItem { text: "iPhone 14 · 390 × 844 pt"; onClicked: window.widthIndex = 0 }
-                            MenuItem { text: automaticLabel; onClicked: window.widthIndex = 1 }
+                            MenuItem { text: qsTr("Automatic"); onClicked: window.widthIndex = 1 }
                             Repeater {
                                 model: [320, 346, 360, 390, 406, 460, 520]
                                 MenuItem { text: modelData + " pt"; onClicked: window.widthIndex = index + 2 }
@@ -167,8 +175,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported && window.widthIndex !== 0
                         enabled: !firmwareSetup.busy
-                        text: immersiveTitle
-                        description: immersiveHint
+                        text: qsTr("Immersive")
+                        description: qsTr("Extend the layout on screens taller than 21:9, up to 22.5:9.")
                         checked: window.immersive
                         automaticCheck: false
                         onClicked: window.immersive = !window.immersive
@@ -177,20 +185,20 @@ ApplicationWindow {
                     ComboBox {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        label: islandTitle
+                        label: qsTr("Dynamic Island")
                         currentIndex: window.islandIndex
                         menu: ContextMenu {
-                            MenuItem { text: islandLabels[0]; onClicked: window.islandIndex = 0 }
-                            MenuItem { text: islandLabels[1]; onClicked: window.islandIndex = 1 }
-                            MenuItem { text: islandLabels[2]; onClicked: window.islandIndex = 2 }
+                            MenuItem { text: qsTr("Off"); onClicked: window.islandIndex = 0 }
+                            MenuItem { text: qsTr("Live Activities"); onClicked: window.islandIndex = 1 }
+                            MenuItem { text: qsTr("Always"); onClicked: window.islandIndex = 2 }
                         }
                     }
 
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: lowerTitle
-                        description: lowerHint
+                        text: qsTr("Lower rendering resolution")
+                        description: qsTr("Render at 2× instead of 3× to reduce GPU load.")
                         checked: window.lowerResolution
                         automaticCheck: false
                         onClicked: window.lowerResolution = !window.lowerResolution
@@ -199,8 +207,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: sdlTitle
-                        description: sdlHint
+                        text: qsTr("SDL2 display (experimental)")
+                        description: qsTr("Use OpenGL ES for fullscreen display. Falls back to Qt on startup failure.")
                         checked: window.sdlDisplay
                         automaticCheck: false
                         onClicked: window.sdlDisplay = !window.sdlDisplay
@@ -209,8 +217,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: mobileTitle
-                        description: mobileHint
+                        text: qsTr("Mobile signal")
+                        description: qsTr("Show Sailfish carrier, network type and signal strength in iOS. Display only.")
                         checked: window.mobileSignal
                         automaticCheck: false
                         onClicked: window.mobileSignal = !window.mobileSignal
@@ -219,8 +227,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: lockTitle
-                        description: lockHint
+                        text: qsTr("iOS Lock Screen")
+                        description: qsTr("Show the iOS Lock Screen after leaving iFish or turning off the display. Only Sailfish checks your passcode.")
                         checked: window.lockGuest
                         automaticCheck: false
                         onClicked: window.lockGuest = !window.lockGuest
@@ -229,8 +237,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice !== 2 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy
-                        text: backgroundTitle
-                        description: backgroundHint
+                        text: qsTr("Play in the background")
+                        description: qsTr("Continue playing iOS audio in the background and use Sailfish media controls.")
                         checked: window.backgroundAudio
                         automaticCheck: false
                         onClicked: window.backgroundAudio = !window.backgroundAudio
@@ -239,8 +247,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported && watchInstalled
                         enabled: !firmwareSetup.busy
-                        text: clockTitle
-                        description: clockHint
+                        text: qsTr("Sync stopwatch and timer")
+                        description: qsTr("Open Watch from the floating menu. Open both clock apps before starting a timer.")
                         checked: window.syncClocks
                         automaticCheck: false
                         onClicked: window.syncClocks = !window.syncClocks
@@ -249,8 +257,8 @@ ApplicationWindow {
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported && watchInstalled
                         enabled: !firmwareSetup.busy
-                        text: alarmTitle
-                        description: alarmHint
+                        text: qsTr("Sync new one-time alarms")
+                        description: qsTr("Open Clock on iPhone and Alarms on the companion watch first. Editing, deleting or stopping a paired alarm can affect both devices.")
                         checked: window.syncAlarms
                         automaticCheck: false
                         onClicked: window.syncAlarms = !window.syncAlarms

@@ -42,13 +42,22 @@ sh sailfish/build-fwprep.sh
 在 WSL 仓库根目录按实际版本检查，留意 mb2 的 rpmlint 输出，SDK 可能把错误当作警告返回成功。
 
 ```bash
-pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-6.aarch64.rpm
+pkg=build/sailfish-panel/harbour-guest-panel-0.13.0-7.aarch64.rpm
 rpm -qpi "$pkg"
 rpm -qpl "$pkg" | grep -E '/(idroid-daemon|fwprep|ikernel|bin/harbour-guest-panel|libgpuhost.so|native-gpu/.*)$'
 sha256sum "$pkg"
 ```
 
 手机上先核对上传文件的 SHA-256。安装后执行 `rpm -q harbour-guest-panel` 和 `rpm -V harbour-guest-panel`。QML 编入主程序，已经运行的旧进程需要退出后重开。升级前保存来宾系统中的工作。
+
+## 界面翻译
+
+WSL 构建需要 Qt 5 的 `lrelease` 和 `lupdate`（Ubuntu 的 `qttools5-dev-tools`）。QML 使用 `qsTr()`，面板 C++ 使用 `QCoreApplication::translate("iFish", ...)`。修改文案后在 WSL 仓库根目录更新翻译，补齐各语言的 TS 文件并运行检查。新增语言可使用 `ifish_<语言代码>.ts` 文件名。暂存脚本将翻译编译到 RPM，启动时按系统语言加载，缺少译文时显示英文。
+
+```bash
+(cd sailfish && lupdate *.cpp *.qml -locations none -no-obsolete -ts translations/ifish_*.ts)
+python3 sailfish/tests/translations.py
+```
 
 ## 0.13 面板测试
 
@@ -77,7 +86,7 @@ g++ -std=c++11 -fPIC sailfish/tests/watch-timer-wake.cpp sailfish/watch-timer-wa
 build/test-watch-timer-wake "$PWD/build/fwprep-wake-test"
 ```
 
-在有 Wayland 会话的 Sailfish 设备上，保留 tests 目录和上一级 QuickShare.qml 的相对位置，运行 `python3 sailfish/tests/quickshare.py`。脚本需要 python3-dbus、PyGObject、dbus-run-session 和 qmlscene，单独创建模拟服务，验证选择页的状态变化。手机上实际传输需用户选择接收方。
+在有 Wayland 会话的 Sailfish 设备上，保留 tests 目录和上一级 QuickShare.qml、Cover.qml 的相对位置，运行 `python3 sailfish/tests/quickshare.py`。脚本需要 python3-dbus、PyGObject、dbus-run-session 和 qmlscene，单独创建模拟服务，验证选择页的状态变化。手机上实际传输需用户选择接收方。
 
 ## 验证手表面板
 

@@ -33,6 +33,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QLockFile>
+#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlatformSurfaceEvent>
@@ -54,6 +55,7 @@
 #include <QThread>
 #include <QTimeZone>
 #include <QTimer>
+#include <QTranslator>
 #include <QTouchEvent>
 #include <QUuid>
 #include <QWindow>
@@ -263,31 +265,31 @@ QString runFwprep(const QStringList& arguments, int timeout = 10000) {
     }
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         const QString error = QString::fromLocal8Bit(process.readAll()).trimmed();
-        return error.isEmpty() ? QStringLiteral("fwprep %1 exited with status %2").arg(arguments.first()).arg(process.exitCode()) : error;
+        return error.isEmpty() ? QCoreApplication::translate("iFish", "fwprep %1 exited with status %2").arg(arguments.first()).arg(process.exitCode()) : error;
     }
     return {};
 }
 
 QString prepareDaemon(const QString& root, const QString& source, const QString& subdir = QStringLiteral("usr/libexec")) {
     const QString canonicalRoot = QDir(root).canonicalPath();
-    if (canonicalRoot.isEmpty()) return QStringLiteral("Missing guest root");
+    if (canonicalRoot.isEmpty()) return QCoreApplication::translate("iFish", "Missing guest root");
     QDir libexec(canonicalRoot);
     for (const QString& component : subdir.split('/')) {
         if (component.isEmpty() || component == "." || component == ".." ||
             (!libexec.exists(component) && !libexec.mkdir(component)) || !libexec.cd(component) ||
             !libexec.canonicalPath().startsWith(canonicalRoot + QLatin1Char('/')))
-            return QStringLiteral("Cannot prepare guest directory %1").arg(subdir);
+            return QCoreApplication::translate("iFish", "Cannot prepare guest directory %1").arg(subdir);
     }
 
     const QString destination = libexec.filePath(QFileInfo(source).fileName());
-    if (QFileInfo(destination).isSymLink()) return QStringLiteral("Unexpected daemon link");
+    if (QFileInfo(destination).isSymLink()) return QCoreApplication::translate("iFish", "Unexpected daemon link");
     const bool executable = !source.endsWith(".plist");
     if (QFileInfo(destination).isExecutable() != executable || !sameFileContents(source, destination)) {
         QFile input(source);
         if (!input.open(QIODevice::ReadOnly)) return input.errorString();
         const QByteArray bytes = input.readAll();
         if (bytes.isEmpty() || input.error() != QFile::NoError)
-            return QStringLiteral("Cannot read %1").arg(source);
+            return QCoreApplication::translate("iFish", "Cannot read %1").arg(source);
         QSaveFile output(destination);
         auto mode = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther;
         if (executable) mode |= QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther;
@@ -433,7 +435,7 @@ public:
         connect(&guest, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
                 this, [this](int status, QProcess::ExitStatus reason) {
             if (renderer == Renderer::Stopped) return;
-            fail(localized("Guest system stopped (%1).", "来宾系统已退出（%1）。")
+            fail(QCoreApplication::translate("iFish", "Guest system stopped (%1).")
                  .arg(reason == QProcess::CrashExit ? QStringLiteral("signal") : QString::number(status)));
         });
         connect(&gpuProbe, &QTimer::timeout, this, &PanelWindow::checkGpu);
@@ -442,7 +444,7 @@ public:
         });
         connect(&gpuHost, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
                 this, [this](int code, QProcess::ExitStatus) {
-            gpuFailed(localized("GPU renderer exited (%1).", "GPU 渲染进程已退出（%1）。").arg(code));
+            gpuFailed(QCoreApplication::translate("iFish", "GPU renderer exited (%1).").arg(code));
         });
     }
 
@@ -498,19 +500,19 @@ public:
         kernel = packagedKernel();
         if (!QFileInfo(kernel).isExecutable()) kernel = firmwareDir.filePath(QStringLiteral("ikernel"));
         if (!QFileInfo(kernel).isExecutable()) {
-            fail(localized("Could not find ikernel.", "找不到 ikernel。"));
+            fail(QCoreApplication::translate("iFish", "Could not find ikernel."));
             return;
         }
         sessionLock.reset(new QLockFile(QDir(directory).filePath(QStringLiteral(".guest-panel.lock"))));
         sessionLock->setStaleLockTime(0);
         if (!sessionLock->tryLock(0)) {
-            fail(localized("Could not lock the prepared system.", "无法独占当前系统。"));
+            fail(QCoreApplication::translate("iFish", "Could not lock the prepared system."));
             return;
         }
         if (qgetenv("IDROID_IAP_IN") == "1") {
             const QDir cacheDir(root + QStringLiteral("/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"));
             if (!cacheDir.canonicalPath().startsWith(QDir(root).canonicalPath() + QLatin1Char('/'))) {
-                fail(localized("Invalid screen cache directory.", "屏幕缓存目录无效。"));
+                fail(QCoreApplication::translate("iFish", "Invalid screen cache directory."));
                 return;
             }
             if (!QFileInfo(cacheDir.filePath(QStringLiteral("idroid-screen-v6"))).isFile()) {
@@ -555,13 +557,13 @@ public:
         const QDir cache(QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
             .filePath(QStringLiteral("systems/") + sessionId));
         if (!QDir().mkpath(cache.absolutePath())) {
-            fail(localized("Could not create %1.", "无法创建 %1。").arg(cache.absolutePath()));
+            fail(QCoreApplication::translate("iFish", "Could not create %1.").arg(cache.absolutePath()));
             return;
         }
         // Keep kernel shared arenas distinct across prepared systems.
         scratch = cache.filePath(QStringLiteral("scratch"));
         if (!QDir().mkpath(scratch)) {
-            fail(localized("Could not create %1.", "无法创建 %1。").arg(scratch));
+            fail(QCoreApplication::translate("iFish", "Could not create %1.").arg(scratch));
             return;
         }
         const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
@@ -585,7 +587,7 @@ public:
             })) qWarning("Cannot watch for watchOS timer events");
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
-            fail(localized("Could not allocate a local display port.", "无法分配本地显示端口。"));
+            fail(QCoreApplication::translate("iFish", "Could not allocate a local display port."));
             return;
         }
         port = reservation.serverPort();
@@ -593,12 +595,12 @@ public:
         log = cache.filePath(QStringLiteral("ikernel.log"));
         gpuLog = cache.filePath(QStringLiteral("gpu-host.log"));
         if (phone && !prepareScale()) {
-            fail(localized("Cannot update the display scale.", "无法更新显示缩放比例。"));
+            fail(QCoreApplication::translate("iFish", "Cannot update the display scale."));
             return;
         }
         if (mode == RenderMode::Cpu) {
             renderer = Renderer::Cpu;
-            startup = localized("Starting the system on the CPU…", "正在用 CPU 启动系统…");
+            startup = QCoreApplication::translate("iFish", "Starting the system on the CPU…");
             startGuest();
         } else {
             startGpu(cache.filePath(QStringLiteral("gpu")), mode == RenderMode::Auto);
@@ -668,7 +670,7 @@ private:
 
     void startGpu(const QString& workDir, bool allowDirect) {
         renderer = Renderer::StartingGpu;
-        startup = localized("Starting the GPU…", "正在启动 GPU…");
+        startup = QCoreApplication::translate("iFish", "Starting the GPU…");
         nativeGpu = !QFileInfo(QStringLiteral("/system/bin/linker64")).isExecutable();
         // On the native backend only, Auto keeps QuartzCore software compositing.
         // The full Metal compositor remains selectable with --renderer gpu-copy.
@@ -678,7 +680,7 @@ private:
             QFile output(gpuLog);
             if (output.open(QIODevice::WriteOnly | QIODevice::Truncate))
                 output.write("Could not prepare the Vulkan renderer or the Metal bundle.\n");
-            gpuFailed(localized("Could not prepare GPU support.", "无法准备 GPU 支持。"));
+            gpuFailed(QCoreApplication::translate("iFish", "Could not prepare GPU support."));
             return;
         }
         gpuWorkDir = workDir;
@@ -779,10 +781,10 @@ private:
             if (displaySocket.isEmpty()) gpuProbe.stop();
             else gpuProbe.setInterval(1000);
             renderer = Renderer::Gpu;
-            startup = localized("Starting the system with the GPU…", "正在用 GPU 启动系统…");
+            startup = QCoreApplication::translate("iFish", "Starting the system with the GPU…");
             startGuest();
         } else if (gpuClock.elapsed() >= 15000) {
-            gpuFailed(localized("GPU initialization timed out.", "GPU 初始化超时。"));
+            gpuFailed(QCoreApplication::translate("iFish", "GPU initialization timed out."));
         }
     }
 
@@ -837,7 +839,7 @@ private:
             QFile output(gpuLog);
             if (output.open(QIODevice::WriteOnly | QIODevice::Append))
                 output.write("CPU fallback: " + reason.toUtf8() + '\n');
-            startup = localized("GPU unavailable. Starting on the CPU…", "GPU 不可用，正在用 CPU 启动系统…");
+            startup = QCoreApplication::translate("iFish", "GPU unavailable. Starting on the CPU…");
             startGuest();
         } else if (renderer == Renderer::Gpu) {
             fail(reason + QStringLiteral("\n") + gpuLog);
@@ -1513,9 +1515,14 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
     QGuiApplication application(argc, argv);
+    QQuickWindow::setDefaultAlphaBuffer(true);
     ManagedShutdown shutdown;
     application.setApplicationName(QStringLiteral("harbour-guest-panel"));
     application.setApplicationDisplayName(QStringLiteral("iFish"));
+    application.setApplicationVersion(QStringLiteral(IFISH_VERSION));
+    QTranslator translator;
+    if (translator.load(QLocale::system(), "ifish", "_", "/usr/share/harbour-guest-panel/translations"))
+        application.installTranslator(&translator);
     QCommandLineParser options;
     options.addHelpOption();
     const QCommandLineOption firmware(QStringLiteral("firmware-dir"), QStringLiteral("Directory for the IPSW and prepared system."),
@@ -1588,20 +1595,10 @@ int main(int argc, char* argv[]) {
     if (!setup.hostSupported()) qWarning().noquote() << setup.detail();
     // Silica's ApplicationWindow is a QQuickItem and needs a view to show it.
     setupView.rootContext()->setContextProperty("carPlayDefault", qgetenv("IDROID_IAP_IN") == "1");
-    setupView.rootContext()->setContextProperty("carPlayTitle", localized("Wireless CarPlay (experimental)", "无线 CarPlay（实验性）"));
-    setupView.rootContext()->setContextProperty("carPlayHint", localized(
-        "For this boot, use Bluetooth and the current Wi-Fi network. First use updates the iOS display cache and keeps a backup.",
-        "本次启动使用蓝牙和当前 Wi-Fi 网络。首次开启会更新 iOS 显示缓存并保留备份。"));
     auto* context = setupView.rootContext();
     context->setContextProperty("sdlDefault", QSettings().value("display/sdl", false).toBool());
-    context->setContextProperty("sdlTitle", localized("SDL2 display (experimental)", "SDL2 显示（实验性）"));
-    context->setContextProperty("sdlHint", localized("Use OpenGL ES for fullscreen display. Falls back to Qt on startup failure.",
-        "使用 OpenGL ES 全屏显示，启动失败时自动切回 Qt。"));
     context->setContextProperty("refreshDefault", refreshLimits.indexOf(savedRefreshLimit()));
     context->setContextProperty("lowerDefault", QSettings().value("display/reduced", false).toBool());
-    context->setContextProperty("refreshTitle", localized("Refresh rate", "刷新率"));
-    context->setContextProperty("lowerTitle", localized("Lower rendering resolution", "降低渲染分辨率"));
-    context->setContextProperty("lowerHint", localized("Render at 2× instead of 3× to reduce GPU load.", "以 2 倍替代 3 倍渲染，降低 GPU 负载。"));
     context->setContextProperty("widthDefault", qMax(0, interfaceWidths.indexOf(QSettings().value("display/points", -1).toInt())));
     context->setContextProperty("islandDefault", qMax(0, islandModes.indexOf(QSettings().value("display/island", "off").toString())));
     context->setContextProperty("immersiveDefault", QSettings().value("display/immersive", false).toBool());
@@ -1610,29 +1607,7 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("watchInstalled", setup.canSelectDevice() && !FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem().isEmpty());
     context->setContextProperty("clockDefault", QSettings().value("watch/syncClocks", false).toBool());
     context->setContextProperty("alarmDefault", QSettings().value("watch/syncAlarmsV2", false).toBool());
-    context->setContextProperty("alarmTitle", localized("Sync new one-time alarms", "同步新建的单次闹钟"));
-    context->setContextProperty("alarmHint", localized(
-        "Open Clock on iPhone and Alarms on the companion watch first. Editing, deleting or stopping a paired alarm can affect both devices.",
-        "先打开手机时钟和伴随手表的闹钟。修改、删除或停止响铃可能同时作用于两端已配对的闹钟。"));
-    context->setContextProperty("clockTitle", localized("Sync stopwatch and timer", "同步秒表和倒计时"));
-    context->setContextProperty("clockHint", localized("Open Watch from the floating menu. Open both clock apps before starting a timer.",
-        "从悬浮菜单启动手表。在两端都打开时钟应用后再开始计时。"));
-    context->setContextProperty("backgroundTitle", localized("Play in the background", "后台播放"));
-    context->setContextProperty("backgroundHint", localized("Continue playing iOS audio in the background and use Sailfish media controls.",
-        "切到后台后继续播放 iOS 音频，并启用 Sailfish 媒体控制。"));
     context->setContextProperty("lockDefault", QSettings().value("display/lock", false).toBool());
-    context->setContextProperty("lockTitle", localized("iOS Lock Screen", "iOS 锁定屏幕"));
-    context->setContextProperty("lockHint", localized("Show the iOS Lock Screen after leaving iFish or turning off the display. Only Sailfish checks your passcode.",
-        "切到后台或熄屏后，返回时显示 iOS 锁屏。设备密码仍由 Sailfish 验证。"));
-    context->setContextProperty("mobileTitle", localized("Mobile signal", "手机信号"));
-    context->setContextProperty("mobileHint", localized("Show Sailfish carrier, network type and signal strength in iOS. Display only.",
-        "在 iOS 中显示 Sailfish 的运营商、网络类型和信号强度。仅用于显示。"));
-    context->setContextProperty("widthTitle", localized("Interface size", "界面尺寸"));
-    context->setContextProperty("automaticLabel", localized("Automatic", "自动"));
-    context->setContextProperty("immersiveTitle", localized("Immersive", "沉浸模式"));
-    context->setContextProperty("immersiveHint", localized("Extend the layout on screens taller than 21:9, up to 22.5:9.", "在长宽比超过 21:9 的屏幕上延伸布局，最高支持 22.5:9。"));
-    context->setContextProperty("islandTitle", localized("Dynamic Island", "灵动岛"));
-    context->setContextProperty("islandLabels", QStringList{localized("Off", "关闭"), localized("Live Activities", "实时活动"), localized("Always", "始终显示")});
     setupView.setTitle(application.applicationDisplayName());
     setupView.setResizeMode(QQuickView::SizeRootObjectToView);
     setupView.rootContext()->setContextProperty(QStringLiteral("firmwareSetup"), &setup);

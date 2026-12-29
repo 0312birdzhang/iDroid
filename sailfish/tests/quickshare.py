@@ -63,7 +63,8 @@ if __name__ == '__main__':
         sys.exit()
     with tempfile.TemporaryDirectory(prefix='ifish-quickshare-') as tmp:
         folder = Path(tmp)
-        folder.joinpath('QuickShare.qml').write_bytes(Path(__file__).parents[1].joinpath('QuickShare.qml').read_bytes())
+        for name in ('QuickShare.qml', 'Cover.qml'):
+            folder.joinpath(name).write_bytes(Path(__file__).parents[1].joinpath(name).read_bytes())
         folder.joinpath('Test.qml').write_bytes(Path(__file__).with_name('QuickShareTest.qml').read_bytes())
         env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, QT_QPA_PLATFORM='wayland',
                    QT_LOGGING_TO_CONSOLE='1', QT_FORCE_STDERR_LOGGING='1', QT_LOGGING_RULES='qml.debug=true')

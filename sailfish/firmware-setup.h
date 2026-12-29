@@ -6,7 +6,6 @@
 #include <QProcess>
 #include <QVariantMap>
 
-QString localized(const char* english, const char* chinese);
 QString preparedDirectory(const QString& directory);
 QString packagedKernel();
 QString packagedFwprep();

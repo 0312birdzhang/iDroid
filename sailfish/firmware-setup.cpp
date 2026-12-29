@@ -3,6 +3,7 @@
 #include "firmware-setup.h"
 #include "package-records.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -32,25 +33,19 @@ QString gigabytes(qint64 bytes) {
 QString checkHost() {
     const auto features = getauxval(AT_HWCAP);
     if (!(features & HWCAP_ATOMICS))
-        return localized("iDroid requires an ARM64 processor with LSE atomics.", "iDroid 需要支持 LSE 原子指令的 ARM64 处理器。");
+        return QCoreApplication::translate("iFish", "iFish requires an ARM64 processor with LSE atomics.");
     const QString kernel = QSysInfo::kernelVersion();
     // Before MAP_FIXED_NOREPLACE, vm::reserve_all still checks the exact mmap
     // return address. PAC hosts must also pass the key-control probe below.
     if (QVersionNumber::fromString(kernel) < QVersionNumber(4, 9))
-        return localized("iDroid needs Linux 4.9 or newer. This device uses Linux %1.",
-                         "iDroid 需要 Linux 4.9 或更高版本。当前设备使用 Linux %1。").arg(kernel);
+        return QCoreApplication::translate("iFish", "iFish needs Linux 4.9 or newer. This device uses Linux %1.").arg(kernel);
     constexpr int setPAuthKeys = 60;  // PR_PAC_SET_ENABLED_KEYS.
     if ((features & HWCAP_PACA) && prctl(setPAuthKeys, 0UL, 0UL, 0UL, 0UL) != 0)
-        return localized("This kernel lacks the required ARM pointer authentication controls.",
-                         "当前内核缺少运行 iDroid 所需的 ARM 指针认证控制。");
+        return QCoreApplication::translate("iFish", "This kernel lacks the required ARM pointer authentication controls.");
     return {};
 }
 
 }  // namespace
-
-QString localized(const char* english, const char* chinese) {
-    return QString::fromUtf8(QLocale::system().language() == QLocale::Chinese ? chinese : english);
-}
 
 QString preparedDirectory(const QString& directory) {
     const QDir home(directory);
@@ -136,41 +131,35 @@ void FirmwareSetup::selectDevice(int index) {
 }
 
 QString FirmwareSetup::title() const {
-    if (isWatch()) return localized("Set up watchOS", "初始化 watchOS");
-    if (deviceIndex == Pad) return localized("Set up iPadOS", "初始化 iPadOS");
-    return localized("Set up iOS", "初始化 iOS");
+    if (isWatch()) return QCoreApplication::translate("iFish", "Set up watchOS");
+    if (deviceIndex == Pad) return QCoreApplication::translate("iFish", "Set up iPadOS");
+    return QCoreApplication::translate("iFish", "Set up iOS");
 }
 
 QString FirmwareSetup::description() const {
-    if (isWatch()) return localized(
-        "Apple Watch Series 9 (41 mm), watchOS 27.2 (24S118). Experimental. Allow 25 GB free for a 5.6 GB download and setup, or 19 GB for import. Tap the crown to go Home or drag it to scroll.",
-        "Apple Watch Series 9（41 毫米），watchOS 27.2（24S118），实验性支持。下载约 5.6 GB，含安装需预留 25 GB，导入需 19 GB。轻点表冠返回主屏幕，上下拖动可以滚动。");
-    if (deviceIndex == Pad) return localized(
-        "iPad mini (6th generation), iPadOS 27.2.1. Download: 11.1 GB; allow 51 GB free (39 GB when importing). Stored separately from iPhone. Boot has not yet been verified on Sailfish.",
-        "iPad mini 6，iPadOS 27.2.1。下载约 11.1 GB，需约 51 GB 可用空间（导入需约 39 GB）。与 iPhone 分开保存，尚未验证 Sailfish 上的实际启动。");
-    return localized(
-        "Set up iOS 27.2.1 for iPhone 14. Downloading from Apple takes about 11.4 GB and needs about 51 GB of free space. Importing an IPSW needs about 39 GB.",
-        "初始化 iPhone 14 的 iOS 27.2.1。从苹果下载约 11.4 GB，需约 51 GB 可用空间。导入已有 IPSW 需约 39 GB。");
+    if (isWatch()) return QCoreApplication::translate("iFish", "Apple Watch Series 9 (41 mm), watchOS 27.2 (24S118). Experimental. Allow 25 GB free for a 5.6 GB download and setup, or 19 GB for import. Tap the crown to go Home or drag it to scroll.");
+    if (deviceIndex == Pad) return QCoreApplication::translate("iFish", "iPad mini (6th generation), iPadOS 27.2.1. The download is 11.1 GB. Allow 51 GB free, or 39 GB for import. Stored separately from iPhone. Boot has not yet been verified on Sailfish.");
+    return QCoreApplication::translate("iFish", "Set up iOS 27.2.1 for iPhone 14. Downloading from Apple takes about 11.4 GB and needs about 51 GB of free space. Importing an IPSW needs about 39 GB.");
 }
 
 QString FirmwareSetup::status() const {
-    if (!hostSupported()) return localized("This device cannot run the selected system", "此设备无法运行所选系统");
+    if (!hostSupported()) return QCoreApplication::translate("iFish", "This device cannot run the selected system");
     switch (phase) {
-    case Phase::Checking: return localized("Checking storage…", "正在检查存储空间…");
-    case Phase::Download: return localized("Downloading from Apple…", "正在从苹果下载固件…");
-    case Phase::Verify: return localized("Verifying the IPSW…", "正在校验 IPSW…");
-    case Phase::System: return localized("Unpacking the system…", "正在解包系统…");
-    case Phase::Cryptex: return localized("Unpacking system libraries…", "正在解包系统组件…");
-    case Phase::Cache: return localized("Preparing system libraries…", "正在准备系统库…");
-    case Phase::Registry: return localized("Setting up the device…", "正在准备设备信息…");
-    case Phase::Data: return localized("Preparing the data volume…", "正在准备数据卷…");
-    case Phase::Finish: return localized("Finishing setup…", "正在完成初始化…");
+    case Phase::Checking: return QCoreApplication::translate("iFish", "Checking storage…");
+    case Phase::Download: return QCoreApplication::translate("iFish", "Downloading from Apple…");
+    case Phase::Verify: return QCoreApplication::translate("iFish", "Verifying the IPSW…");
+    case Phase::System: return QCoreApplication::translate("iFish", "Unpacking the system…");
+    case Phase::Cryptex: return QCoreApplication::translate("iFish", "Unpacking system libraries…");
+    case Phase::Cache: return QCoreApplication::translate("iFish", "Preparing system libraries…");
+    case Phase::Registry: return QCoreApplication::translate("iFish", "Setting up the device…");
+    case Phase::Data: return QCoreApplication::translate("iFish", "Preparing the data volume…");
+    case Phase::Finish: return QCoreApplication::translate("iFish", "Finishing setup…");
     case Phase::Pausing:
-        return importing ? localized("Cancelling…", "正在取消…") : localized("Pausing…", "正在暂停…");
+        return importing ? QCoreApplication::translate("iFish", "Cancelling…") : QCoreApplication::translate("iFish", "Pausing…");
     case Phase::Idle:
-        if (failed) return localized("Setup failed", "初始化失败");
+        if (failed) return QCoreApplication::translate("iFish", "Setup failed");
         if (paused)
-            return importing ? localized("Import cancelled", "已取消导入") : localized("Download paused", "下载已暂停");
+            return importing ? QCoreApplication::translate("iFish", "Import cancelled") : QCoreApplication::translate("iFish", "Download paused");
         return {};
     }
     return {};
@@ -178,23 +167,23 @@ QString FirmwareSetup::status() const {
 
 QString FirmwareSetup::action() const {
     if (phase == Phase::Download || phase == Phase::Verify)
-        return importing ? localized("Cancel", "取消") : localized("Pause", "暂停");
+        return importing ? QCoreApplication::translate("iFish", "Cancel") : QCoreApplication::translate("iFish", "Pause");
     if (busy()) return {};
-    if (failed && !importing) return localized("Retry", "重试");
-    if (!preparedDirectory(directory).isEmpty()) return localized("Start", "启动");
+    if (failed && !importing) return QCoreApplication::translate("iFish", "Retry");
+    if (!preparedDirectory(directory).isEmpty()) return QCoreApplication::translate("iFish", "Start");
     const QString name = isWatch() ? QStringLiteral("Watch7,1_27.2_24S118_Restore.ipsw")
         : deviceIndex == Pad ? QStringLiteral("iPad_Fall_2021_27.2.1_24B156_Restore.ipsw")
         : QStringLiteral("iPhone14,7_27.2.1_24B156_Restore.ipsw");
     const auto archive = QDir(directory).filePath(name);
     if (QFileInfo(archive).isFile())
-        return localized("Prepare and start", "准备并启动");
+        return QCoreApplication::translate("iFish", "Prepare and start");
     if ((paused && !importing) || QFileInfo(archive + QStringLiteral(".part")).isFile())
-        return localized("Resume download", "继续下载");
-    return localized("Download and start", "下载并启动");
+        return QCoreApplication::translate("iFish", "Resume download");
+    return QCoreApplication::translate("iFish", "Download and start");
 }
 
 QString FirmwareSetup::importAction() const {
-    return localized("Import IPSW", "导入 IPSW");
+    return QCoreApplication::translate("iFish", "Import IPSW");
 }
 
 bool FirmwareSetup::actionEnabled() const {
@@ -217,7 +206,7 @@ void FirmwareSetup::trigger() {
     const QString prepared = preparedDirectory(directory);
     if (!prepared.isEmpty()) {
         if (selectedSystem().isEmpty()) {
-            fail(localized("The prepared system belongs to another device.", "已准备的系统属于另一种设备。"));
+            fail(QCoreApplication::translate("iFish", "The prepared system belongs to another device."));
             return;
         }
         emit installed();
@@ -232,7 +221,7 @@ void FirmwareSetup::importArchive(const QString& path) {
     const QString archive = selected.canonicalFilePath();
     if (archive.isEmpty() || !selected.isFile() || !selected.isReadable()) {
         importing = true;
-        fail(localized("Could not read the selected IPSW.", "无法读取选中的 IPSW。"));
+        fail(QCoreApplication::translate("iFish", "Could not read the selected IPSW."));
         return;
     }
     start(archive);
@@ -242,11 +231,11 @@ void FirmwareSetup::start(const QString& archive) {
     importing = !archive.isEmpty();
     const QString helper = packagedFwprep();
     if (!QFileInfo(helper).isExecutable() || !QFileInfo(packagedKernel()).isExecutable()) {
-        fail(localized("The firmware preparation tools are missing.", "缺少固件准备工具。"));
+        fail(QCoreApplication::translate("iFish", "The firmware preparation tools are missing."));
         return;
     }
     if (!QDir().mkpath(directory)) {
-        fail(localized("Could not create %1.", "无法创建 %1。").arg(directory));
+        fail(QCoreApplication::translate("iFish", "Could not create %1.").arg(directory));
         return;
     }
     paused = false;
@@ -294,7 +283,7 @@ void FirmwareSetup::updateFromOutput() {
             if (phase == Phase::Download || phase == Phase::Verify)
                 detailText = gigabytes(done) + QStringLiteral(" / ") + gigabytes(total);
             if (phase == Phase::System || phase == Phase::Cryptex)
-                detailText = localized("%1 unpacked", "已解包 %1").arg(gigabytes(done));
+                detailText = QCoreApplication::translate("iFish", "%1 unpacked").arg(gigabytes(done));
             else if (total > 0)
                 progressValue = qBound(0.0, double(done) / total, 1.0);
         }
@@ -316,7 +305,7 @@ void FirmwareSetup::finish(int code, QProcess::ExitStatus status) {
         emit changed();
     } else {
         fail(lastError.isEmpty()
-             ? localized("Firmware preparation exited (%1). See setup.log.", "固件准备已退出（%1）。请查看 setup.log。").arg(code)
+             ? QCoreApplication::translate("iFish", "Firmware preparation exited (%1). See setup.log.").arg(code)
              : lastError);
     }
 }

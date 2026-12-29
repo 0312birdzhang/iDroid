@@ -22,7 +22,6 @@ Item {
     property string errorText
     property var outputs: []
     property string requestedOutput
-    readonly property bool zh: Qt.locale().name.indexOf("zh") === 0
     readonly property real buttonSize: Math.min(Theme.itemSizeSmall, width, height)
     readonly property real groupX: positionX * Math.max(0, width - buttonSize)
     readonly property real groupY: positionY * Math.max(0, height - buttonSize)
@@ -31,15 +30,14 @@ Item {
     readonly property real unit: Math.max(16, Math.min(Theme.itemSizeLarge * 1.26,
         width / (columns + 0.55), height / (rows + 1.35)))
     readonly property var actions: [
-        ["back", "back", tr("Back", "返回")], ["home", "home", tr("Home", "主屏幕")],
-        ["switcher", "media-albums", tr("Switcher", "多任务")],
-        ["E", "gesture", tr("AssistiveTouch", "辅助触控")], ["C", "levels", tr("Controls", "控制中心")],
+        ["back", "back", qsTr("Back")], ["home", "home", qsTr("Home")],
+        ["switcher", "media-albums", qsTr("Switcher")],
+        ["E", "gesture", qsTr("AssistiveTouch")], ["C", "levels", qsTr("Controls")],
         ["ipa", "device-download", ipaAction], ["W", "wlan-4", "Wi-Fi"],
-        ["L", "location", tr("Location", "定位服务")], ["audio", "speaker", tr("Audio out", "音频输出")],
-        ["awake", "display", tr("Stay awake", "屏幕常亮")], ["switch", "service-devices", tr("Systems", "切换系统")],
-        ["restart", "refresh", tr("Restart", "重启系统")]
-    ].concat(watchAvailable ? [["watch", "watch", tr("Watch", "手表")]] : [])
-    function tr(en, cn) { return zh ? cn : en }
+        ["L", "location", qsTr("Location")], ["audio", "speaker", qsTr("Audio out")],
+        ["awake", "display", qsTr("Stay awake")], ["switch", "service-devices", qsTr("Systems")],
+        ["restart", "refresh", qsTr("Restart")]
+    ].concat(watchAvailable ? [["watch", "watch", qsTr("Watch")]] : [])
     function updateRegion() {
         homeOverlay.setButtonRects([expanded ? Qt.rect(0, 0, width, height)
                                              : Qt.rect(groupX, groupY, buttonSize, buttonSize)])
@@ -51,7 +49,7 @@ Item {
     function activate(key) {
         if (key === "watch") {
             if (homeOverlay.startWatch()) expanded = false
-            else report(tr("Cannot start Watch", "无法启动手表"))
+            else report(qsTr("Cannot start Watch"))
             return
         }
         if (key === "audio") {
@@ -68,7 +66,7 @@ Item {
             return
         }
         if (key === "restart" || key === "switch") {
-            if (!homeOverlay.relaunch(key === "restart")) report(tr("Cannot restart service", "无法重启服务"))
+            if (!homeOverlay.relaunch(key === "restart")) report(qsTr("Cannot restart service"))
             return
         }
         if (key === "ipa") {
@@ -77,7 +75,7 @@ Item {
             return
         }
         if (!panelConnected || (key !== "home" && !homeOverlay.guestAction(key))) {
-            report(tr("Guest not ready", "来宾服务尚未就绪"))
+            report(qsTr("Guest not ready"))
             return
         }
         if (key === "home") homeOverlay.goHome()
@@ -123,7 +121,7 @@ Item {
         }
         onOutputFailed: {
             root.requestedOutput = ""
-            root.report(root.tr("Output unavailable", "无法切换音频输出"))
+            root.report(qsTr("Output unavailable"))
         }
     }
     Timer {
@@ -131,7 +129,7 @@ Item {
         interval: 3200
         onTriggered: if (root.requestedOutput && root.audio) {
             root.requestedOutput = ""
-            root.report(root.tr("Output unchanged", "系统未切换音频输出"))
+            root.report(qsTr("Output unchanged"))
         }
     }
 
@@ -217,7 +215,7 @@ Item {
                     font.pixelSize: root.unit * 0.15
                     elide: Text.ElideRight
                     color: root.errorText ? "#ffb2ac" : "#95e8dc"
-                    text: root.errorText || (root.audio ? root.tr("Sailfish audio output", "Sailfish 音频输出") : "Sailfish · " + root.network)
+                    text: root.errorText || (root.audio ? qsTr("Sailfish audio output") : "Sailfish · " + root.network)
                 }
             }
             Grid {
@@ -245,7 +243,7 @@ Item {
                         onPressAndHold: if (key === "C") { held = true; root.activate("N") }
                         onClicked: {
                             if (held) return
-                            if (key === "restart") root.report(root.tr("Hold for 1.5 s to restart", "长按 1.5 秒重启来宾系统"))
+                            if (key === "restart") root.report(qsTr("Hold for 1.5 s to restart"))
                             else root.activate(key)
                         }
                         function cancelHold() { hold.stop(); progress = 0 }
@@ -317,23 +315,27 @@ Item {
                         anchors.centerIn: parent
                         font.pixelSize: root.unit * 0.18
                         color: modelData.active ? "#95e8dc" : "white"
-                        text: (modelData.active ? "✓  " : "") + (modelData.name === "speaker" ? root.tr("Speaker", "扬声器") :
-                              modelData.name === "earpiece" ? root.tr("Earpiece", "听筒") : modelData.name)
+                        text: (modelData.active ? "✓  " : "") + (modelData.name === "speaker" ? qsTr("Speaker") :
+                              modelData.name === "earpiece" ? qsTr("Earpiece") : modelData.name)
                     }
                 }
                 Label {
                     visible: !root.outputs.length
                     anchors.centerIn: parent
                     font.pixelSize: root.unit * 0.16
-                    text: root.tr("No available outputs", "没有可用输出")
+                    text: qsTr("No available outputs")
                 }
             }
             Column {
                 visible: root.confirmSwitch
                 anchors.centerIn: parent
+                width: parent.width - root.unit * 0.3
                 spacing: root.unit * 0.3
                 Label {
-                    text: root.tr("Stop guest and select a system?", "停止当前来宾并选择系统？")
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("Stop guest and select a system?")
                     font.pixelSize: root.unit * 0.18
                     color: "white"
                 }
@@ -343,7 +345,7 @@ Item {
                     height: root.unit * 0.55
                     radius: height / 2
                     color: "#26635f"
-                    Label { anchors.centerIn: parent; text: root.tr("Continue", "继续"); color: "white"; font.pixelSize: root.unit * 0.18 }
+                    Label { anchors.centerIn: parent; text: qsTr("Continue"); color: "white"; font.pixelSize: root.unit * 0.18 }
                     MouseArea { anchors.fill: parent; onClicked: root.activate("switch") }
                 }
             }
@@ -355,8 +357,12 @@ Item {
                 Label {
                     anchors.centerIn: parent
                     color: "#b9c7d9"
+                    horizontalAlignment: Text.AlignHCenter
+                    width: parent.width - root.unit * 0.2
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: root.unit * 0.095
                     font.pixelSize: root.unit * 0.14
-                    text: root.audio || root.confirmSwitch ? root.tr("‹  Back", "‹  返回") : root.tr("Hold Controls for notifications", "长按控制中心打开通知中心")
+                    text: root.audio || root.confirmSwitch ? qsTr("‹  Back") : qsTr("Hold Controls for notifications")
                 }
             }
         }

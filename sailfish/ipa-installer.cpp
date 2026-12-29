@@ -3,6 +3,7 @@
 #include "firmware-setup.h"
 
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -17,7 +18,7 @@ IpaInstaller::IpaInstaller() {
     connect(&process, static_cast<void(QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
             this, [this](int code, QProcess::ExitStatus status) {
         if (code || status != QProcess::NormalExit) {
-            report(localized("Unpacking failed. ", "解包失败。") + QString::fromUtf8(process.readAllStandardError()).trimmed());
+            report(QCoreApplication::translate("iFish", "Unpacking failed. ") + QString::fromUtf8(process.readAllStandardError()).trimmed());
             return;
         }
         remaining = 600;
@@ -57,42 +58,42 @@ void IpaInstaller::installIpa(const QString& path) {
     const QFileInfo source(path);
     name = source.fileName();
     if (source.isDir()) {
-        report(localized("Choose an IPA file, not a folder.", "请选择 IPA 文件，不要选目录。"));
+        report(QCoreApplication::translate("iFish", "Choose an IPA file, not a folder."));
         return;
     }
     if (!source.isFile() || !source.isReadable() || source.suffix().compare("ipa", Qt::CaseInsensitive)) {
-        report(localized("Choose a readable IPA file.", "请选择可读取的 IPA 文件。"));
+        report(QCoreApplication::translate("iFish", "Choose a readable IPA file."));
         return;
     }
     job = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz-"))
         + QUuid::createUuid().toString().mid(1, 36);
     process.start(packagedFwprep(), {QStringLiteral("ipa"), root, job, source.absoluteFilePath()}, QIODevice::ReadOnly);
-    report(localized("Unpacking…", "正在解包…"));
+    report(QCoreApplication::translate("iFish", "Unpacking…"));
 }
 
 void IpaInstaller::pollResult() {
     if (poll.isActive() && --remaining <= 0) {
         poll.stop();
-        report(localized("Still waiting for iOS. Check the Home Screen.", "仍在等待 iOS 响应，请查看主屏幕。"));
+        report(QCoreApplication::translate("iFish", "Still waiting for iOS. Check the Home Screen."));
         return;
     }
     const QString inbox = root + QStringLiteral("/private/var/mobile/Media/iDroidInbox/");
     QFile receipt(inbox + QStringLiteral(".results/") + job);
     if (!QFileInfo(receipt).isFile() || QFileInfo(receipt).isSymLink() || !receipt.open(QIODevice::ReadOnly)) {
-        report(localized("Waiting for iOS to install…", "正在等待 iOS 安装…"));
+        report(QCoreApplication::translate("iFish", "Waiting for iOS to install…"));
         return;
     }
     const auto stage = receipt.readLine(128).trimmed();
     const auto detail = QString::fromUtf8(receipt.read(4096)).trimmed();
-    if (stage == "checking") report(localized("Checking app…", "正在校验应用…"));
-    else if (stage == "moving") report(localized("Installing…", "正在安装…"));
-    else if (stage == "registering") report(localized("Registering…", "正在注册…"));
-    else if (stage == "restoring") report(localized("Restoring…", "正在恢复旧版…"));
+    if (stage == "checking") report(QCoreApplication::translate("iFish", "Checking app…"));
+    else if (stage == "moving") report(QCoreApplication::translate("iFish", "Installing…"));
+    else if (stage == "registering") report(QCoreApplication::translate("iFish", "Registering…"));
+    else if (stage == "restoring") report(QCoreApplication::translate("iFish", "Restoring…"));
     else {
         poll.stop();
-        if (stage == "installed") report(localized("Registered. Check the Home Screen.", "注册成功，请在主屏幕查看。"));
-        else if (stage == "restored") report(localized("Update failed. Previous version restored. ", "更新失败，已恢复旧版。") + detail);
-        else if (stage == "recovery") report(localized("Restart the guest to retry recovery. ", "请重启客体系统以重试恢复。") + detail);
-        else report(localized("Installation failed. ", "安装失败。") + detail);
+        if (stage == "installed") report(QCoreApplication::translate("iFish", "Registered. Check the Home Screen."));
+        else if (stage == "restored") report(QCoreApplication::translate("iFish", "Update failed. Previous version restored. ") + detail);
+        else if (stage == "recovery") report(QCoreApplication::translate("iFish", "Restart the guest to retry recovery. ") + detail);
+        else report(QCoreApplication::translate("iFish", "Installation failed. ") + detail);
     }
 }

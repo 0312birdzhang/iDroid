@@ -5,26 +5,24 @@ import Sailfish.Silica 1.0
 Page {
     id: page
     property var records
-    readonly property bool zh: Qt.locale().name.indexOf("zh") === 0
-    function tr(en, cn) { return zh ? cn : en }
     function environment(key) {
         if (key === "rootless") return "Rootless"
         if (key === "roothide") return "RootHide"
-        if (key === "legacy") return tr("Legacy environment", "旧版环境")
-        if (key === "none") return tr("No record", "未发现记录")
-        return tr("Cannot read record", "无法读取记录")
+        if (key === "legacy") return qsTr("Legacy environment")
+        if (key === "none") return qsTr("No record")
+        return qsTr("Cannot read record")
     }
     function status(stage) {
         switch (stage) {
-        case "installed": return tr("Registered", "注册成功")
-        case "restored": return tr("Previous version restored", "已恢复旧版")
-        case "recovery": return tr("Recovery pending", "等待恢复")
-        case "failed": return tr("Failed", "安装失败")
-        case "checking": return tr("Checking", "校验中")
-        case "registering": return tr("Registering", "注册中")
-        case "moving": return tr("Installing", "安装中")
-        case "restoring": return tr("Restoring", "恢复中")
-        default: return tr("No confirmed result", "没有确认结果")
+        case "installed": return qsTr("Registered")
+        case "restored": return qsTr("Previous version restored")
+        case "recovery": return qsTr("Recovery pending")
+        case "failed": return qsTr("Failed")
+        case "checking": return qsTr("Checking")
+        case "registering": return qsTr("Registering")
+        case "moving": return qsTr("Installing")
+        case "restoring": return qsTr("Restoring")
+        default: return qsTr("No confirmed result")
         }
     }
     allowedOrientations: Orientation.All
@@ -33,12 +31,12 @@ Page {
         model: page.records && page.records.receipts ? page.records.receipts : []
         header: Column {
             width: page.width
-            PageHeader { title: page.tr("Package records", "软件包记录") }
+            PageHeader { title: qsTr("Package records") }
             DetailItem {
-                label: page.tr("Environment", "包环境")
+                label: qsTr("Environment")
                 value: page.environment(page.records ? page.records.environment : "")
             }
-            SectionHeader { text: page.tr("Recent IPA installations", "最近的 IPA 安装记录") }
+            SectionHeader { text: qsTr("Recent IPA installations") }
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2*x
@@ -46,8 +44,8 @@ Page {
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.secondaryColor
                 text: page.records && page.records.receipts && page.records.receipts.length ?
-                    page.tr("Up to 50 receipts. An app may have been removed since installation.", "最多显示 50 条回执，应用可能已在安装后卸载。") :
-                    page.tr("No IPA receipts", "暂无 IPA 安装回执")
+                    qsTr("Up to 50 receipts. An app may have been removed since installation.") :
+                    qsTr("No IPA receipts")
             }
         }
         delegate: ListItem {

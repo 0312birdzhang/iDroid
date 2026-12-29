@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.13.0
-Release:    6
+Release:    7
 Summary:    iFish - iDroid client for Sailfish OS
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -52,11 +52,13 @@ wayland-scanner private-code sailfish/panel-wayland.xml sailfish/panel-wayland-c
 %{__cc} -std=gnu11 -O2 -fPIC -ffreestanding -fno-stack-protector -fvisibility=hidden \
     -nostdlib -shared -Wl,-soname,libidroid_refresh.so,-z,now,-s \
     -o libidroid_refresh.so sailfish/android-refresh.c
-%qmake5 sailfish/panel.pro
+%qmake5 sailfish/panel.pro IFISH_VERSION=%{version}-%{release}
 %make_build
 
 %install
 %qmake5_install
+install -d %{buildroot}%{_datadir}/%{name}/translations
+install -m644 sailfish/translations/ifish_*.qm %{buildroot}%{_datadir}/%{name}/translations/
 install -D -m755 sdl-panel %{buildroot}%{_libexecdir}/%{name}/sdl-panel
 install -D -m755 display-relay %{buildroot}%{_libexecdir}/%{name}/display-relay
 install -D -m755 build/sailfish-gpu/fwprep %{buildroot}%{_libexecdir}/%{name}/fwprep
@@ -130,6 +132,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Tue Dec 29 2026 iFish - 0.13.0-7
+- Add an iFish cover, an About page and Qt translations for Chinese and Russian.
+
 * Tue Dec 29 2026 iFish - 0.13.0-6
 - Sync new one-time alarms with explicit consent on companion boots.
 - Wake the visible watch panel for fresh timer and alarm events.

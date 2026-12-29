@@ -6,6 +6,7 @@ import Sailfish.Silica 1.0
 
 ApplicationWindow {
     id: pickerWindow
+    cover: Qt.resolvedUrl("Cover.qml")
 
     // Silica pages normally let the compositor supply the ambience. This
     // transient window has the live guest behind it, including during swipes.
