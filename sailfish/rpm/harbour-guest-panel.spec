@@ -66,6 +66,9 @@ for lib in status-bar map-snapshot camera-zoom sensors airdrop; do
     install -m644 "build/sailfish-gpu/idroid-$lib.dylib" %{buildroot}%{_datadir}/%{name}/guest/
 done
 install -D -m644 build/sailfish-gpu/ISP.mediacapture %{buildroot}%{_datadir}/%{name}/guest/ISP.mediacapture
+for target in native-clock-phone native-clock-watch; do
+    install -D -m644 "build/sailfish-gpu/$target/idroid-stopwatch.dylib" "%{buildroot}%{_datadir}/%{name}/guest/$target/idroid-stopwatch.dylib"
+done
 for part in Info.plist iDroidAudio; do
     install -D -m644 "build/sailfish-gpu/iDroidAudio.driver/$part" "%{buildroot}%{_datadir}/%{name}/guest/iDroidAudio.driver/$part"
 done
@@ -131,6 +134,7 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 - Feed the upstream Wi-Fi control link from ConnMan for the experimental CarPlay boot.
 - Open a Quick Share recipient picker for guest AirDrop exports when sfos-quickshare is installed.
 - Launch an installed Watch companion in an independent user service.
+- Offer opt-in synchronization for the native stopwatch and countdown timer.
 
 * Tue Dec 29 2026 iFish - 0.13.0-2
 - Install the phone layout, camera, Maps and Core Motion components from v0.13.0.

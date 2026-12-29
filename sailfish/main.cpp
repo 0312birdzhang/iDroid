@@ -3,6 +3,7 @@
 #include "camera-link.h"
 #include "audio-link.h"
 #include "airdrop-link.h"
+#include "clock-link.h"
 #include "wlan-link.h"
 #include "radio-link.h"
 #include "direct-display.h"
@@ -445,7 +446,6 @@ public:
         }
         bootClock.start();
         homeOverlay.setEnabled(!watch);
-        if (phone) homeOverlay.setWatchAvailable(!FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem().isEmpty());
         const QDir firmwareDir(installed);
         firmware = firmwareDir.absolutePath();
         root = firmwareDir.filePath(QStringLiteral("root"));
@@ -531,6 +531,7 @@ public:
             const auto error = prepareDaemon(root, module);
             if (!error.isEmpty()) qWarning() << "Quick Share adapter" << error;
         }
+        if (phone || (watch && qgetenv("IDROID_COMPANION") == "1")) prepareCompanion();
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost) || reservation.serverPort() == std::numeric_limits<quint16>::max()) {
             fail(localized("Could not allocate a local display port.", "无法分配本地显示端口。"));
@@ -792,6 +793,26 @@ private:
         }
     }
 
+    void prepareCompanion() {
+        const QString phoneHome = FirmwareSetup({}, FirmwareSetup::Phone).selectedSystem();
+        const QString watchHome = FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem();
+        if (watchHome.isEmpty() || phoneHome.isEmpty() || firmware != (watch ? watchHome : phoneHome)) return;
+        if (phone) homeOverlay.setWatchAvailable(true);
+        if (!QSettings().value("watch/syncClocks", false).toBool()) return;
+        const auto supported = [](const QString& base, const QByteArray& build) {
+            QFile version(base + "/root/System/Library/CoreServices/SystemVersion.plist");
+            return version.open(QIODevice::ReadOnly) && version.read(65536).contains("<string>" + build + "</string>");
+        };
+        if (!supported(phoneHome, "24B156") || !supported(watchHome, "24S118")) return;
+        const QString module = watch ? "native-clock-watch/idroid-stopwatch.dylib" : "native-clock-phone/idroid-stopwatch.dylib";
+        if (!prepareDaemon(root, QFileInfo(guestDaemon).dir().filePath(module)).isEmpty()) return;
+        syncClocks = true;
+        if (watch) {
+            stopwatch.follow(phoneHome + "/root", root, false);
+            countdown.follow(phoneHome + "/root", root, true);
+        }
+    }
+
     void prepareCamera() {
         if (!runtimeDirectory || !runtimeDirectory->isValid() || !QFileInfo(cameraProvider).isReadable()) return;
         std::unique_ptr<CameraLink> bridge(new CameraLink);
@@ -927,7 +948,10 @@ private:
             // Select the upstream event socket as well as its ioctl handler.
             environment.remove("IDROID_WIFI");
         }
-        if (useWifi && qgetenv("IDROID_WIFI_TRACE") == "1") {
+        if (syncClocks) {
+            arguments << "--only" << (watch ? "NanoStopwatch,NanoTimer" : "MobileTimer")
+                      << "--guest-env" << "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-stopwatch.dylib";
+        } else if (useWifi && qgetenv("IDROID_WIFI_TRACE") == "1") {
             arguments << "--log" << "missing" << "--only" << "wifid";
         }
         arguments << QStringLiteral("/sbin/launchd");
@@ -1337,6 +1361,8 @@ private:
     HostHardware hardware;
     AudioLink audio;
     AirDropLink airDrop;
+    bool syncClocks = false;
+    ClockLink stopwatch, countdown;
     QProcess location;
     quint32 locationDemand = 0;
     int locationLevel = 0;
@@ -1477,6 +1503,7 @@ int main(int argc, char* argv[]) {
             settings.setValue("display/immersive", setupView.rootObject()->property("immersive"));
             settings.setValue("hardware/cellular", setupView.rootObject()->property("mobileSignal"));
             settings.setValue("display/lock", setupView.rootObject()->property("lockGuest"));
+            settings.setValue("watch/syncClocks", setupView.rootObject()->property("syncClocks"));
         }
         window.reset(new PanelWindow(setup.isWatch()));
         window->showFullScreen();
@@ -1516,6 +1543,11 @@ int main(int argc, char* argv[]) {
     context->setContextProperty("immersiveDefault", QSettings().value("display/immersive", false).toBool());
     context->setContextProperty("mobileDefault", QSettings().value("hardware/cellular", false).toBool());
     context->setContextProperty("backgroundDefault", QSettings().value("audio/background", false).toBool());
+    context->setContextProperty("watchInstalled", setup.canSelectDevice() && !FirmwareSetup({}, FirmwareSetup::Watch).selectedSystem().isEmpty());
+    context->setContextProperty("clockDefault", QSettings().value("watch/syncClocks", false).toBool());
+    context->setContextProperty("clockTitle", localized("Sync stopwatch and timer", "同步秒表和倒计时"));
+    context->setContextProperty("clockHint", localized("Open Watch from the floating menu. Open both clock apps before starting a timer.",
+        "从悬浮菜单启动手表。在两端都打开时钟应用后再开始计时。"));
     context->setContextProperty("backgroundTitle", localized("Play in the background", "后台播放"));
     context->setContextProperty("backgroundHint", localized("Continue playing iOS audio in the background and use Sailfish media controls.",
         "切到后台后继续播放 iOS 音频，并启用 Sailfish 媒体控制。"));

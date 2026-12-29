@@ -42,6 +42,9 @@ def main():
                      "idroid-camera-zoom.dylib", "idroid-sensors.dylib", "idroid-airdrop.dylib"):
             files[name] = apk.read("assets/daemons/" + name)
         files["ISP.mediacapture"] = apk.read("assets/camera/ISP.mediacapture")
+        for device in ("phone", "watch"):
+            path = f"native-clock-{device}/idroid-stopwatch.dylib"
+            files[path] = apk.read("assets/" + path)
         for name in ("Info.plist", "iDroidAudio"):
             path = f"iDroidAudio.driver/{name}"
             files[path] = apk.read("assets/audio/" + path)

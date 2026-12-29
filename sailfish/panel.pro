@@ -14,6 +14,8 @@ HEADERS += audio-link.h camera-controls.h location-report.h
 HEADERS += wifi-report.h
 HEADERS += airdrop-link.h share-batch.h
 SOURCES += airdrop-link.cpp
+HEADERS += clock-pair.h clock-link.h
+SOURCES += clock-link.cpp
 SOURCES += audio-link.cpp
 
 target.path = /usr/bin
