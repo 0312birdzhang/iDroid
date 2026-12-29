@@ -119,6 +119,13 @@ ApplicationWindow {
                         onClicked: pageStack.push(archivePicker)
                     }
 
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: firmwareSetup.hasPackageRecords
+                        text: Qt.locale().name.indexOf("zh") === 0 ? "软件包记录" : "Package records"
+                        onClicked: pageStack.push(Qt.resolvedUrl("PackageRecords.qml"), {records: firmwareSetup.packageRecords()})
+                    }
+
                     TextSwitch {
                         visible: firmwareSetup.selectedDevice === 0 && firmwareSetup.hostSupported
                         enabled: !firmwareSetup.busy

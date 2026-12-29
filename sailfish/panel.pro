@@ -15,6 +15,7 @@ HEADERS += wifi-report.h
 HEADERS += airdrop-link.h share-batch.h
 SOURCES += airdrop-link.cpp
 HEADERS += clock-pair.h clock-link.h
+HEADERS += package-records.h
 SOURCES += clock-link.cpp
 SOURCES += audio-link.cpp
 

@@ -5,6 +5,7 @@
     <file>HomeOverlay.qml</file>
     <file>GuestPlayer.qml</file>
     <file>QuickShare.qml</file>
+    <file>PackageRecords.qml</file>
     <file>IpaPicker.qml</file>
   </qresource>
 </RCC>

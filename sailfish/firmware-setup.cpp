@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "firmware-setup.h"
+#include "package-records.h"
 
 #include <QDir>
 #include <QFile>
@@ -108,6 +109,12 @@ QString FirmwareSetup::selectedSystem() const {
             if (line.startsWith("machine=")) installedModel = QString::fromUtf8(line.mid(8));
     }
     return installedModel == deviceModel() ? prepared : QString();
+}
+
+QVariantMap FirmwareSetup::packageRecords() const {
+    const auto home = selectedSystem();
+    if (home.isEmpty() || isWatch()) return {};
+    return PackageRecords::read(home + "/root");
 }
 
 QString FirmwareSetup::firmwareDirectory() const {

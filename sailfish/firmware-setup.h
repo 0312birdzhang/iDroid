@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QProcess>
+#include <QVariantMap>
 
 QString localized(const char* english, const char* chinese);
 QString preparedDirectory(const QString& directory);
@@ -23,6 +24,7 @@ class FirmwareSetup : public QObject {
     Q_PROPERTY(bool downloading READ downloading NOTIFY changed)
     Q_PROPERTY(bool hostSupported READ hostSupported CONSTANT)
     Q_PROPERTY(bool actionEnabled READ actionEnabled NOTIFY changed)
+    Q_PROPERTY(bool hasPackageRecords READ hasPackageRecords NOTIFY changed)
 
     Q_PROPERTY(int selectedDevice READ selectedDevice WRITE selectDevice NOTIFY changed)
     Q_PROPERTY(bool canSelectDevice READ canSelectDevice CONSTANT)
@@ -52,6 +54,8 @@ public:
     bool actionEnabled() const;
 
     Q_INVOKABLE void trigger();
+    bool hasPackageRecords() const { return !busy() && !isWatch() && !selectedSystem().isEmpty(); }
+    Q_INVOKABLE QVariantMap packageRecords() const;
     Q_INVOKABLE void importArchive(const QString& path);
 
 signals:

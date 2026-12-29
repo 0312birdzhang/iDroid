@@ -19,9 +19,17 @@ Downloads are kept in `~/iDroid/iPhone14,7_27.2.1_24B156`. iPad downloads use `~
 
 ### Apple Watch Series 9 (experimental)
 
-Choose `Watch7,1` for the 41 mm model. The 352 × 430 panel has two controls on the right. Tap the upper crown for Home or drag it vertically to scroll. Hold or tap the lower side button for power. The watch follows the host battery level and reports that it is off the charger. Its Metal bundle supports watch faces on compatible GPUs. CPU rendering can show a fallback face. A full watchOS boot on Sailfish still needs device verification.
+Choose `Watch7,1` for the 41 mm model. The 352 × 430 panel has two controls on the right. Tap the upper crown for Home or drag it vertically to scroll. Hold or tap the lower side button for power. The watch follows the host battery level and reports that it is off the charger. Its Metal bundle supports watch faces on compatible GPUs. CPU rendering can show a fallback face.
+
+With both systems prepared in their default locations, open **Watch** from the iPhone floating menu. The watch has its own window and user service. Switch between the two running windows in Sailfish. Closing one leaves the other running. To sync the native stopwatch or a single new countdown, enable **Sync stopwatch and timer** before starting iOS, launch the companion and open the relevant clock apps on both sides. Leave both timers idle before starting a countdown. Alarm sync is unavailable.
 
 ### iPhone and iPad bridges
+
+On a prepared system, **Package records** in setup shows the local environment record and up to 50 IPA installation receipts. It cannot install or remove a package environment.
+
+On iPhone with sfos-quickshare installed, choose AirDrop in the share sheet, then use **Find devices** and select a recipient for each file. Text and URLs are shared as text files. Check the final result in the Quick Share window before returning to iOS. This route requires a Quick Share receiver.
+
+The experimental CarPlay option uses BlueZ and the current ConnMan network. The panel now sends the guest the upstream Wi-Fi status records. It cannot yet negotiate a dedicated head unit network. Set `IDROID_WIFI_WIF1=1` to select the legacy file interface.
 
 On boot, the launcher installs the upstream `idroid-daemon` daemon and runs `fwprep job` to register it. It handles IPA installation and IPv4 lookups from iOS apps through the host resolver. Existing prepared systems get the bridge on their next boot.
 

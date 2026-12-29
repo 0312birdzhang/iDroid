@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 Name:       harbour-guest-panel
 Version:    0.13.0
-Release:    4
+Release:    5
 Summary:    iFish - iDroid client for Sailfish OS
 License:    GPLv3+
 URL:        https://idroid.run/
@@ -130,6 +130,9 @@ install -m644 sailfish/freedreno_icd.json "$native/"
 %{gpu_dir}/watch
 
 %changelog
+* Tue Dec 29 2026 iFish - 0.13.0-5
+- Show local package environment records and recent guest IPA receipts in setup.
+
 * Tue Dec 29 2026 iFish - 0.13.0-4
 - Stop the selected guest and release its session lock on systemd shutdown.
 
